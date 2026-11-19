@@ -445,7 +445,7 @@ void VulkanPipeline::CreateNewSamplerSet() {
 
    // If last two samplers match, there is not need to create new one   
    // Just reuse the last one                                           
-   if (mSamplerUBO.GetCount() > 1 and mSamplerUBO[-1] == mSamplerUBO[-2])
+   if (mSamplerUBO.GetCount() > 1 and mSamplerUBO[Index::Last] == mSamplerUBO[Index::At(-2)])
       return;
 
    // Copy the previous sampler set                                     
@@ -476,7 +476,7 @@ void VulkanPipeline::CreateNewSamplerSet() {
 void VulkanPipeline::CreateNewGeometrySet() {
    // If last two geometries match, there is not need to create new one 
    // Just reuse the last one                                           
-   if (mGeometries.GetCount() > 1 and mGeometries[-1] == mGeometries[-2])
+   if (mGeometries.GetCount() > 1 and mGeometries[Index::Last] == mGeometries[Index::At(-2)])
       return;
 
    // For now, only cached geometry is kept, no real set of             
