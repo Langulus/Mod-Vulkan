@@ -16,7 +16,7 @@
 #include <Langulus/Verbs/Create.hpp>
 #include <Langulus/Verbs/Interpret.hpp>
 #include <Langulus/Math/Gradient.hpp>
-#include <Langulus/Pin.hpp>
+#include <Langulus/TPin.hpp>
 
 
 ///                                                                           
@@ -56,9 +56,9 @@ protected:
    Ref<Grad2v2> mMouseScroll;
 
    // Rendering surface                                                 
-   Own<VkSurfaceKHR> mSurface;
+   VkOwn<VkSurfaceKHR> mSurface;
    // The logical device                                                
-   Own<VkDevice> mDevice;
+   VkOwn<VkDevice> mDevice;
    // VRAM memory properties                                            
    VulkanMemory mVRAM;
    // Physical device properties                                        
@@ -71,7 +71,7 @@ protected:
 
    // The main rendering pass                                           
    TMany<VkAttachmentDescription> mPassAttachments;
-   Own<VkRenderPass> mPass;
+   VkOwn<VkRenderPass> mPass;
 
    // Graphics family                                                   
    uint32_t mGraphicIndex {};
@@ -83,12 +83,12 @@ protected:
    QueueFamilies mFamilies;
 
    // For draw commands                                                 
-   Own<VkCommandPool> mCommandPool;
+   VkOwn<VkCommandPool> mCommandPool;
 
    // For drawing                                                       
-   Own<VkQueue> mRenderQueue;
+   VkOwn<VkQueue> mRenderQueue;
    // For presenting                                                    
-   Own<VkQueue> mPresentQueue;
+   VkOwn<VkQueue> mPresentQueue;
 
    // Previous resolution (for detecting change)                        
    Pin<Scale2> mResolution;

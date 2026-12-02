@@ -43,7 +43,7 @@ LANGULUS_DEFINE_MODULE(
       uint32_t layerCount;
       vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
       TMany<VkLayerProperties> availableLayers;
-      availableLayers.New(layerCount);
+      availableLayers.InsertDefault(layerCount);
       vkEnumerateInstanceLayerProperties(&layerCount, availableLayers.GetRaw());
 
       // Check if requested layers are supported                        
@@ -154,8 +154,7 @@ Vulkan::Vulkan(Runtime* runtime, Neat const&)
       LglsError("Vulkan couldn't setup");
    }
 
-   VERBOSE_VULKAN(Logger::Verbose(this,
-      "Vulkan instance created"));
+   VERBOSE_VULKAN("Vulkan instance created");
 
    #if LANGULUS_DEBUG()
       // Setup the debug relay                                          
@@ -200,8 +199,7 @@ Vulkan::Vulkan(Runtime* runtime, Neat const&)
    // Show some info                                                    
    VkPhysicalDeviceProperties adapter_info;
    vkGetPhysicalDeviceProperties(mAdapter, &adapter_info);
-   VERBOSE_VULKAN(Logger::Verbose(this,
-      "Best rated adapter: ", adapter_info.deviceName));
+   VERBOSE_VULKAN("Best rated adapter: ", adapter_info.deviceName);
 
    // Check adapter functionality                                       
    uint32_t queueCount;
@@ -210,7 +208,7 @@ Vulkan::Vulkan(Runtime* runtime, Neat const&)
       "vkGetPhysicalDeviceQueueFamilyProperties returned no queues");
 
    TMany<VkQueueFamilyProperties> queueProperties;
-   queueProperties.New(queueCount);
+   queueProperties.InsertDefault(queueCount);
    vkGetPhysicalDeviceQueueFamilyProperties(mAdapter, &queueCount, queueProperties.GetRaw());
 
    uint32_t computeIndex = UINT32_MAX;
@@ -281,6 +279,11 @@ Vulkan::Vulkan(Runtime* runtime, Neat const&)
 
 /// Vulkan module destruction                                                 
 Vulkan::~Vulkan() {
+   // LOCAL (not upstream): renderers are also referenced by their Thing, so
+   // Reset() alone doesn't destroy them - release their GPU objects (own
+   // device, swapchain, surface) explicitly before the instance goes away.
+   for (auto& renderer : mRenderers)
+      renderer.Detach();
    mRenderers.Reset();
 
    // Destroy the computation device                                    
@@ -385,4 +388,11 @@ bool Vulkan::Update(Time) {
 ///   @param verb the creation/destruction verb                               
 void Vulkan::Create(Verb& verb) {
    mRenderers.Create(this, verb);
+}
+
+/// Release renderers before the runtime is destroyed
+void Vulkan::Teardown() {
+   for (auto& renderer : mRenderers)
+      renderer.Detach();
+   mRenderers.Teardown();
 }

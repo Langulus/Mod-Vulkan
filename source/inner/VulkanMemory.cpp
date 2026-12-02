@@ -469,7 +469,7 @@ void VulkanMemory::ImageTransfer(const VkImage& img, VkImageLayout from, VkImage
 ///   @param memory - the memory block to upload                              
 ///   @param usage - the intended use for the memory                          
 ///   @return a VRAM buffer wrapper                                           
-VulkanBuffer VulkanMemory::Upload(const Block<>& memory, VkBufferUsageFlags usage) {
+VulkanBuffer VulkanMemory::Upload(const Many& memory, VkBufferUsageFlags usage) {
    const auto bytesize = memory.GetBytesize();
    LglsAssert(bytesize, "Can't upload data of size zero");
 

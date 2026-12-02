@@ -7,6 +7,24 @@
 ///                                                                           
 #include "Vulkan.hpp"
 #include <Langulus/CppAPI/Physical.hpp>
+#include <map>
+#include <algorithm>
+#include <tuple>
+
+/// LOCAL (not upstream): renderer-wide caches of VRAM content and pipelines,
+/// keyed by the content they were made from. Refresh() detaches everything,
+/// and the factories don't find the equal descriptors on wip, so every part
+/// change (e.g. a reel slot swapping its Image) created a new pipeline -
+/// shader compilation, a new descriptor pool, a texture upload - until the
+/// GPU resources ran out. Content shared between Things (one mesh, the
+/// resource images) now reuses what was made for it.
+namespace LocalCache
+{
+   using PipelineKey = std::tuple<const void*, const void*, const void*, const void*>;
+   inline std::map<const void*, VulkanGeometry*> Geometry;
+   inline std::map<const void*, VulkanTexture*> Texture;
+   inline std::map<PipelineKey, VulkanPipeline*> Pipeline;
+}
 
 
 /// Descriptor constructor                                                    
@@ -17,10 +35,14 @@ VulkanRenderable::VulkanRenderable(VulkanLayer const* producer, Neat const& desc
    , ProducedFrom {producer, descriptor} {
    VERBOSE_VULKAN("Initializing...");
    Couple(descriptor);
+   // LOCAL (not upstream): see VulkanLayer::mAllRenderables
+   Mut(mProducer)->mAllRenderables.push_back(this);
    VERBOSE_VULKAN("Initialized");
 }
 
 VulkanRenderable::~VulkanRenderable() {
+   auto& all = Mut(mProducer)->mAllRenderables;
+   all.erase(std::remove(all.begin(), all.end(), this), all.end());
    Detach();
 }
 
@@ -37,13 +59,13 @@ void VulkanRenderable::Detach() {
    mTextureContent.Reset();
    mInstances.Reset();
    mPredefinedPipeline.Reset();
-   ProducedFrom<VulkanLayer>::Detach();
+   ProducedFrom<VulkanLayer>::Teardown();
 }
 
 /// Get the renderer                                                          
 ///   @return a pointer to the renderer                                       
 VulkanRenderer* VulkanRenderable::GetRenderer() const noexcept {
-   return GetProducer()->GetProducer();
+   return Mut(Mut(GetProducer())->GetProducer());
 }
 
 /// Get VRAM geometry corresponding to an octave of this renderable           
@@ -53,15 +75,27 @@ VulkanRenderer* VulkanRenderable::GetRenderer() const noexcept {
 VulkanGeometry* VulkanRenderable::GetGeometry(LOD const& lod) const {
    const auto i = lod.GetAbsoluteIndex();
    if (not mLOD[i].mGeometry and mGeometryContent) {
+      const void* key = static_cast<const Things::Mesh*>(*mGeometryContent);
+      if (auto found = LocalCache::Geometry.find(key); found != LocalCache::Geometry.end()) {
+         mLOD[i].mGeometry = found->second;
+         return found->second;
+      }
       // Cache geometry to VRAM                                         
+      // LOCAL (not upstream): a Ref argument is an "ambiguous         
+      // construction" for Recipe - pass the raw pointer, keep the Ref    
+      const auto content = mGeometryContent->GetLOD(lod);
       Verbs::Create creator {
-         Recipe::Of<VulkanGeometry>(mGeometryContent->GetLOD(lod))
+         Recipe::Of(MetaDataOf<VulkanGeometry>(),
+            static_cast<const Things::Mesh*>(*content))
       };
-      mProducer->Create(creator);
+      // LOCAL (not upstream): the producer is the layer, which only    
+      // makes cameras/renderables/lights - VRAM content is the renderer's
+      GetRenderer()->Create(creator);
       mLOD[i].mGeometry = creator->template As<VulkanGeometry*>();
+      LocalCache::Geometry[key] = const_cast<VulkanGeometry*>(*mLOD[i].mGeometry);
    }
 
-   return mLOD[i].mGeometry;
+   return const_cast<VulkanGeometry*>(*mLOD[i].mGeometry);
 }
 
 /// Get VRAM texture corresponding to an octave of this renderable            
@@ -71,15 +105,27 @@ VulkanGeometry* VulkanRenderable::GetGeometry(LOD const& lod) const {
 VulkanTexture* VulkanRenderable::GetTexture(LOD const& lod) const {
    const auto i = lod.GetAbsoluteIndex();
    if (not mLOD[i].mTexture and mTextureContent) {
+      const void* key = static_cast<const Things::Image*>(*mTextureContent);
+      if (auto found = LocalCache::Texture.find(key); found != LocalCache::Texture.end()) {
+         mLOD[i].mTexture = found->second;
+         return found->second;
+      }
       // Cache texture to VRAM                                          
+      // LOCAL (not upstream): see GetGeometry                         
+      // Image::GetLOD is a TODO() on wip (throws), so the whole image
+      // is used for every LOD
       Verbs::Create creator {
-         Recipe::Of<VulkanTexture>(mTextureContent->GetLOD(lod))
+         Recipe::Of(MetaDataOf<VulkanTexture>(),
+            static_cast<const Things::Image*>(*mTextureContent))
       };
-      mProducer->Create(creator);
+      // LOCAL (not upstream): the producer is the layer, which only    
+      // makes cameras/renderables/lights - VRAM content is the renderer's
+      GetRenderer()->Create(creator);
       mLOD[i].mTexture = creator->template As<VulkanTexture*>();
+      LocalCache::Texture[key] = const_cast<VulkanTexture*>(*mLOD[i].mTexture);
    }
 
-   return mLOD[i].mTexture;
+   return const_cast<VulkanTexture*>(*mLOD[i].mTexture);
 }
 
 /// Create GPU pipeline able to utilize geometry, textures and shaders        
@@ -91,25 +137,40 @@ VulkanPipeline* VulkanRenderable::GetOrCreatePipeline(
 ) const {
    // Always return the predefined pipeline if available                
    if (mPredefinedPipeline)
-      return mPredefinedPipeline;
+      return const_cast<VulkanPipeline*>(*mPredefinedPipeline);
 
    // Always return the cached pipeline if available                    
    const auto i = lod.GetAbsoluteIndex();
    if (mLOD[i].mPipeline)
-      return mLOD[i].mPipeline;
+      return const_cast<VulkanPipeline*>(*mLOD[i].mPipeline);
 
-   // Construct a pipeline                                              
+   // Recipe a pipeline                                              
+   // LOCAL (not upstream): reuse a pipeline made for the same content
+   const LocalCache::PipelineKey cacheKey {
+      mMaterialContent ? static_cast<const void*>(*mMaterialContent) : nullptr,
+      mGeometryContent ? static_cast<const void*>(*mGeometryContent) : nullptr,
+      mTextureContent  ? static_cast<const void*>(*mTextureContent)  : nullptr,
+      layer
+   };
+   if (auto found = LocalCache::Pipeline.find(cacheKey); found != LocalCache::Pipeline.end()) {
+      if (mMaterialContent)
+         mPredefinedPipeline = found->second;
+      else
+         mLOD[i].mPipeline = found->second;
+      return found->second;
+   }
+
    bool usingGlobalPipeline = false;
    auto recipe = Recipe::For<VulkanPipeline>();
    if (mMaterialContent) {
-      recipe << mMaterialContent;
+      recipe << *mMaterialContent;
       usingGlobalPipeline = true;
    }
    else {
       if (mGeometryContent)
-         recipe << mGeometryContent->GetLOD(lod);
+         recipe << *mGeometryContent->GetLOD(lod);
       if (mTextureContent)
-         recipe << mTextureContent;
+         recipe << *mTextureContent;
    }
 
    // Add shaders if any such tag exists in unit environment          
@@ -143,10 +204,12 @@ VulkanPipeline* VulkanRenderable::GetOrCreatePipeline(
          mLOD[i].mPipeline = &p;
    });
 
-   if (mPredefinedPipeline)
-      return mPredefinedPipeline;
-   else
-      return mLOD[i].mPipeline;
+   auto result = mPredefinedPipeline
+      ? const_cast<VulkanPipeline*>(*mPredefinedPipeline)
+      : const_cast<VulkanPipeline*>(*mLOD[i].mPipeline);
+   if (result)
+      LocalCache::Pipeline[cacheKey] = result;
+   return result;
 }
 
 /// Called when owner changes components/tags                               
@@ -156,7 +219,14 @@ void VulkanRenderable::Refresh() {
    Detach();
 
    // Gather all instances for this renderable, and calculate levels    
-   mInstances = GatherUnits<Things::Instance, Seek::Here>();
+   mInstances.Clear();
+   // LOCAL (not upstream): GatherParts<T>() converts Part* to T* through a
+   // pointer morphism that is a TODO on wip (asserts), so gather by type and
+   // cast each part.
+   for (auto part : GatherParts<Seek::Here>(MetaDataOf<Things::Instance>())) {
+      if (auto instance = dynamic_cast<const Things::Instance*>(*part))
+         mInstances << instance;
+   }
    if (mInstances)
       mLevelRange = mInstances[0]->GetLevel();
    else
@@ -166,23 +236,23 @@ void VulkanRenderable::Refresh() {
       mLevelRange.Embrace(instance->GetLevel());
 
    // Attempt extracting pipeline/material/geometry/textures from owners
-   const auto pipeline = SeekUnit<VulkanPipeline, Seek::Here>();
+   const auto pipeline = SeekPart<VulkanPipeline, Seek::Here>();
    if (pipeline) {
       mPredefinedPipeline = pipeline;
       return;
    }
 
-   const auto material = SeekUnit<Things::Material, Seek::Here>();
+   const auto material = SeekPart<Things::Material, Seek::Here>();
    if (material) {
       mMaterialContent = material;
       return;
    }
 
-   const auto geometry = SeekUnit<Things::Mesh, Seek::Here>();
+   const auto geometry = SeekPart<Things::Mesh, Seek::Here>();
    if (geometry)
       mGeometryContent = geometry;
 
-   const auto texture = SeekUnit<Things::Image, Seek::Here>();
+   const auto texture = SeekPart<Things::Image, Seek::Here>();
    if (texture)
       mTextureContent = texture;
 }

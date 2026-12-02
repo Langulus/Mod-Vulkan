@@ -6,7 +6,8 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later                                 
 ///                                                                           
 #include "../Vulkan.hpp"
-#include <Flow/Time.hpp>
+#include "../LocalRunIn.hpp"
+#include <Langulus/Time.hpp>
 #include <set>
 
 
@@ -105,9 +106,9 @@ void VulkanSwapchain::Create(const VkSurfaceFormatKHR& format, const QueueFamili
    if (vkGetSwapchainImagesKHR(mRenderer.mDevice, mSwapChain, &imageCount, nullptr))
       LglsError("vkGetSwapchainImagesKHR fails");
 
-   TMany<VkImage> swapChainImages;
-   swapChainImages.New(imageCount);
-   if (vkGetSwapchainImagesKHR(mRenderer.mDevice, mSwapChain, &imageCount, swapChainImages.GetRaw()))
+   ::std::vector<VkImage> swapChainImages;
+   swapChainImages.resize(imageCount);
+   if (vkGetSwapchainImagesKHR(mRenderer.mDevice, mSwapChain, &imageCount, swapChainImages.data()))
       LglsError("vkGetSwapchainImagesKHR fails");
 
    // Create the image views for the swap chain. They will all be       
@@ -119,8 +120,8 @@ void VulkanSwapchain::Create(const VkSurfaceFormatKHR& format, const QueueFamili
       extent.width, extent.height, 1, 1, viewf, reverseFormat
    };
 
-   mFrameViews.New(count);
-   mFrameImages.New(count);
+   mFrameViews.resize(count);
+   mFrameImages.InsertDefault(count);
 
    for (uint32_t i = 0; i < count; i++) {
       auto& image = swapChainImages[i];
@@ -160,7 +161,7 @@ void VulkanSwapchain::Create(const VkSurfaceFormatKHR& format, const QueueFamili
    );
       
    // Create framebuffers                                               
-   mFrameBuffers.New(count);
+   mFrameBuffers.resize(count);
    for (Offset i = 0; i < count; ++i) {
       VkImageView attachments[] {mFrameViews[i], mDepthImageView};
       VkFramebufferCreateInfo framebufferInfo {};
@@ -188,10 +189,10 @@ void VulkanSwapchain::Create(const VkSurfaceFormatKHR& format, const QueueFamili
       LglsError("Can't create command buffers");
 
    // Create command buffer fences                                      
-   if (not mNewBufferFence) {
+   if (mNewBufferFence.empty()) {
       TMany<VkFenceCreateInfo> fenceInfo;
-      fenceInfo.New(count);
-      mNewBufferFence.Reserve(count);
+      fenceInfo.InsertDefault(count);
+      mNewBufferFence.reserve(count);
 
       for (auto& it : fenceInfo) {
          it.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
@@ -199,7 +200,7 @@ void VulkanSwapchain::Create(const VkSurfaceFormatKHR& format, const QueueFamili
          if (vkCreateFence(mRenderer.mDevice, &it, nullptr, &result))
             LglsError("Can't create buffer fence");
 
-         mNewBufferFence << result;
+         mNewBufferFence.push_back(result);
       }
    }
    
@@ -251,7 +252,7 @@ void VulkanSwapchain::Destroy() {
    // Destroy fences                                                    
    for (auto& it : mNewBufferFence)
       vkDestroyFence(mRenderer.mDevice, it, nullptr);
-   mNewBufferFence.Clear();
+   mNewBufferFence.clear();
 
    // Destroy the depth buffer images                                   
    vkDestroyImageView(mRenderer.mDevice, mDepthImageView, nullptr);
@@ -261,7 +262,7 @@ void VulkanSwapchain::Destroy() {
    // Destroy framebuffers                                              
    for (auto& it : mFrameBuffers)
       vkDestroyFramebuffer(mRenderer.mDevice, it, nullptr);
-   mFrameBuffers.Clear();
+   mFrameBuffers.clear();
    
    // Destroy command buffers                                           
    if (mCommandBuffer.size()) {
@@ -277,7 +278,7 @@ void VulkanSwapchain::Destroy() {
    // Destroy image views                                               
    for (auto& it : mFrameViews)
       vkDestroyImageView(mRenderer.mDevice, it, nullptr);
-   mFrameViews.Clear();
+   mFrameViews.clear();
    
    // Destroy swapchain                                                 
    vkDestroySwapchainKHR(mRenderer.mDevice, mSwapChain, nullptr);
@@ -306,7 +307,7 @@ VkSurfaceFormatKHR VulkanSwapchain::GetSurfaceFormat() const noexcept {
    }
 
    if (surface_formats.empty()) {
-      Logger::Error(this, ": Could not create swap chain");
+      Logger::Error(Self(), ": Could not create swap chain");
       return error;
    }
 
@@ -348,7 +349,7 @@ bool VulkanSwapchain::StartRendering() {
    if (result == VK_ERROR_OUT_OF_DATE_KHR
    or (result and result != VK_SUBOPTIMAL_KHR)) {
       // Le strange error occurs                                        
-      Logger::Error(this, ": Vulkan failed to resize swapchain");
+      Logger::Error(Self(), ": Vulkan failed to resize swapchain");
       return false;
    }
 
@@ -372,7 +373,7 @@ bool VulkanSwapchain::StartRendering() {
 bool VulkanSwapchain::EndRendering() {
    // Command buffer ends                                               
    if (vkEndCommandBuffer(mCommandBuffer[mCurrentFrame])) {
-      Logger::Error(this, ": Can't end command buffer");
+      Logger::Error(Self(), ": Can't end command buffer");
       return false;
    }
 
@@ -394,7 +395,7 @@ bool VulkanSwapchain::EndRendering() {
    submitInfo.pSignalSemaphores = signalSemaphores;
 
    if (vkQueueSubmit(mRenderer.mRenderQueue, 1, &submitInfo, VK_NULL_HANDLE)) {
-      Logger::Error(this, ": Vulkan failed to submit render buffer");
+      Logger::Error(Self(), ": Vulkan failed to submit render buffer");
       return false;
    }
 
@@ -415,7 +416,7 @@ bool VulkanSwapchain::EndRendering() {
    );
 
    if (vkQueuePresentKHR(mRenderer.mPresentQueue, &presentInfo)) {
-      Logger::Error(this, ": Vulkan failed to present - the frame will be lost");
+      Logger::Error(Self(), ": Vulkan failed to present - the frame will be lost");
    }
 
    return true;
@@ -423,7 +424,7 @@ bool VulkanSwapchain::EndRendering() {
 
 ///                                                                           
 Text VulkanSwapchain::Self() const {
-   return mRenderer.Self();
+   return Text {"VulkanSwapchain"};
 }
 
 /// Get the command buffer for the current frame                              
@@ -520,7 +521,9 @@ Ref<Things::Image> VulkanSwapchain::TakeScreenshot() {
    );
    LglsAssert(err == VK_SUCCESS, "Failed to map memory for temp image");
 
-   auto memory = Bytes::From(input, bytesize);
+   // Copy out before the staging buffer is destroyed below
+   auto memory = Bytes::FromBytes(input, bytesize);
+   memory.TakeOwnership();
 
    // Don't forget to clean up the staging buffer                       
    vram.DestroyBuffer(stager);
@@ -532,7 +535,7 @@ Ref<Things::Image> VulkanSwapchain::TakeScreenshot() {
       // want the image to be added as a component to a Thing. Parent   
       // will otherwise be added implicitly, by producing the image in  
       // the context of Thing that owns this renderer.                  
-      Verbs::Create creator {Construct::From<Things::Image>(
+      Verbs::Create creator {Recipe::Of(MetaDataOf<Things::Image>(), 
          Tags::Parent {Ref {&mRenderer}},
          source.GetView(),
          SteadyClock::Now()

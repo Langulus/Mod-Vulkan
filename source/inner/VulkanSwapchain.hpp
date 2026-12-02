@@ -6,7 +6,7 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later                                 
 ///                                                                           
 #pragma once
-#include "../Common.hpp"
+#include "../Export.hpp"
 
 
 ///                                                                           
@@ -19,7 +19,7 @@ protected:
    Text Self() const;
 
    // Swap chain                                                        
-   Own<VkSwapchainKHR> mSwapChain;
+   VkOwn<VkSwapchainKHR> mSwapChain;
 
    // Images for the swap chain framebuffers                            
    TMany<VulkanImage> mFrameImages;
@@ -28,12 +28,12 @@ protected:
    // Framebuffers                                                      
    FrameBuffers mFrameBuffers;
    // Fence for each framebuffer                                        
-   TMany<VkFence> mNewBufferFence;
+   ::std::vector<VkFence> mNewBufferFence;
 
    // I think this is not used                                          
-   Own<VkSemaphore> mNewFrameFence;
+   VkOwn<VkSemaphore> mNewFrameFence;
    // Frame finished                                                    
-   Own<VkSemaphore> mFrameFinished;
+   VkOwn<VkSemaphore> mFrameFinished;
 
    // Current frame index                                               
    uint32_t mCurrentFrame {};
@@ -43,7 +43,7 @@ protected:
    // Depth image                                                       
    VulkanImage mDepthImage;
    // Depth image view                                                  
-   Own<VkImageView> mDepthImageView;
+   VkOwn<VkImageView> mDepthImageView;
 
    // Always keep a reference to a screenshot, to avoid reallocation    
    Ref<Things::Image> mScreenshot;
@@ -59,9 +59,9 @@ public:
    bool StartRendering();
    bool EndRendering();
 
-   NOD() VkSurfaceFormatKHR GetSurfaceFormat() const noexcept;
-   NOD() VkCommandBuffer GetRenderCB() const noexcept;
-   NOD() VkFramebuffer GetFramebuffer() const noexcept;
-   NOD() const VulkanImage& GetCurrentImage() const noexcept;
-   NOD() Ref<Things::Image> TakeScreenshot();
+   [[nodiscard]] VkSurfaceFormatKHR GetSurfaceFormat() const noexcept;
+   [[nodiscard]] VkCommandBuffer GetRenderCB() const noexcept;
+   [[nodiscard]] VkFramebuffer GetFramebuffer() const noexcept;
+   [[nodiscard]] const VulkanImage& GetCurrentImage() const noexcept;
+   [[nodiscard]] Ref<Things::Image> TakeScreenshot();
 };

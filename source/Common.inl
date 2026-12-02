@@ -6,146 +6,206 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later                                 
 ///                                                                           
 #pragma once
-#include "Common.hpp"
-#include <Math/Primitives.hpp>
+#include "Export.hpp"
+#include <Langulus/Math/Primitive.hpp>
+#include <Langulus/Primitives/TTriangle.hpp>
+#include <Langulus/Primitives/TLine.hpp>
 
 
 /// Convert a meta data to a VK index format                                  
 ///   @param meta - the type definition to convert                            
 ///   @return the vulkan format equivalent                                    
 inline VkIndexType AsVkIndexType(DMeta meta) {
-   if (meta->Is<uint32_t>())
+   if (meta.Is(MetaDataOf<uint32_t>()))
       return VK_INDEX_TYPE_UINT32;
-   else if (meta->Is<uint16_t>())
+   else if (meta.Is(MetaDataOf<uint16_t>()))
       return VK_INDEX_TYPE_UINT16;
-   else if (meta->Is<uint8_t>())
+   else if (meta.Is(MetaDataOf<uint8_t>()))
       return VK_INDEX_TYPE_UINT8_EXT;
 
-   LglsError(Graphics, "Unsupported index type");
+   LglsError("Unsupported index type");
    return VK_INDEX_TYPE_MAX_ENUM;
 }
+
+inline DMeta VkFormatToDMeta(const VkFormat& type, bool& reverse);
 
 /// Convert meta data to a VK color/depth format                              
 ///   @param type - the type definition to convert                            
 ///   @param reverse - whether to invert color definition                     
 ///   @return the vulkan format equivalent                                    
 inline VkFormat AsVkFormat(DMeta type, bool reverse) {
-   switch (type->mSize) {
+   // LOCAL (not upstream): MetaData::CastsTo(other, count > 1) is a TODO on
+   // wip and always fails, so first match the exact types VkFormatToDMeta
+   // produces, which keeps AsVkFormat(VkFormatToDMeta(f)) == f.
+   static constexpr VkFormat known[] {
+      VK_FORMAT_D16_UNORM,
+      VK_FORMAT_D32_SFLOAT,
+      VK_FORMAT_R8_UNORM,
+      VK_FORMAT_R16_UNORM,
+      VK_FORMAT_R32_UINT,
+      VK_FORMAT_R64_UINT,
+      VK_FORMAT_R8_SNORM,
+      VK_FORMAT_R16_SNORM,
+      VK_FORMAT_R32_SINT,
+      VK_FORMAT_R64_SINT,
+      VK_FORMAT_R32_SFLOAT,
+      VK_FORMAT_R64_SFLOAT,
+      VK_FORMAT_R32G32_SFLOAT,
+      VK_FORMAT_R64G64_SFLOAT,
+      VK_FORMAT_R8G8B8_UNORM,
+      VK_FORMAT_B8G8R8_UNORM,
+      VK_FORMAT_R32G32B32_SFLOAT,
+      VK_FORMAT_R64G64B64_SFLOAT,
+      VK_FORMAT_R8G8B8A8_UNORM,
+      VK_FORMAT_B8G8R8A8_UNORM,
+      VK_FORMAT_R32G32B32A32_SFLOAT,
+      VK_FORMAT_R64G64B64A64_SFLOAT,
+      VK_FORMAT_R8G8_UNORM,
+      VK_FORMAT_R16G16_UNORM,
+      VK_FORMAT_R32G32_UINT,
+      VK_FORMAT_R64G64_UINT,
+      VK_FORMAT_R8G8_SNORM,
+      VK_FORMAT_R16G16_SNORM,
+      VK_FORMAT_R32G32_SINT,
+      VK_FORMAT_R64G64_SINT,
+      VK_FORMAT_R16G16B16_UNORM,
+      VK_FORMAT_R32G32B32_UINT,
+      VK_FORMAT_R64G64B64_UINT,
+      VK_FORMAT_R8G8B8_SNORM,
+      VK_FORMAT_R16G16B16_SNORM,
+      VK_FORMAT_R32G32B32_SINT,
+      VK_FORMAT_R64G64B64_SINT,
+      VK_FORMAT_R16G16B16A16_UNORM,
+      VK_FORMAT_R32G32B32A32_UINT,
+      VK_FORMAT_R64G64B64A64_UINT,
+      VK_FORMAT_R8G8B8A8_SNORM,
+      VK_FORMAT_R16G16B16A16_SNORM,
+      VK_FORMAT_R32G32B32A32_SINT,
+      VK_FORMAT_R64G64B64A64_SINT,
+   };
+   for (auto format : known) {
+      bool formatReverse = false;
+      const auto meta = VkFormatToDMeta(format, formatReverse);
+      if (meta and type.Is(meta) and formatReverse == reverse)
+         return format;
+   }
+
+   switch (type.GetSize()) {
    case 1:
-      if (type->CastsTo<uint8_t, true>(1))
+      if (type.CastsTo(MetaDataOf<uint8_t>(), 1, true))
          return VK_FORMAT_R8_UNORM;
-      if (type->CastsTo<int8_t, true>(1))
+      if (type.CastsTo(MetaDataOf<int8_t>(), 1, true))
          return VK_FORMAT_R8_SNORM;
       break;
    case 2:
-      if (type->CastsTo<Depth16, true>(1))
+      if (type.CastsTo(MetaDataOf<Depth16>(), 1, true))
          return VK_FORMAT_D16_UNORM;
 
-      if (type->CastsTo<uint8_t, true>(2))
+      if (type.CastsTo(MetaDataOf<uint8_t>(), 2, true))
          return VK_FORMAT_R8G8_UNORM;
-      if (type->CastsTo<int8_t, true>(2))
+      if (type.CastsTo(MetaDataOf<int8_t>(), 2, true))
          return VK_FORMAT_R8G8_SNORM;
 
-      if (type->CastsTo<uint16_t, true>(1))
+      if (type.CastsTo(MetaDataOf<uint16_t>(), 1, true))
          return VK_FORMAT_R16_UNORM;
-      if (type->CastsTo<int16_t, true>(1))
+      if (type.CastsTo(MetaDataOf<int16_t>(), 1, true))
          return VK_FORMAT_R16_SNORM;
       break;
    case 3:
-      if (type->CastsTo<uint8_t, true>(3))
+      if (type.CastsTo(MetaDataOf<uint8_t>(), 3, true))
          return reverse ? VK_FORMAT_B8G8R8_UNORM : VK_FORMAT_R8G8B8_UNORM;
-      if (type->CastsTo<int8_t, true>(3))
+      if (type.CastsTo(MetaDataOf<int8_t>(), 3, true))
          return reverse ? VK_FORMAT_B8G8R8_SNORM : VK_FORMAT_R8G8B8_SNORM;
       break;
    case 4:
-      if (type->CastsTo<Depth32, true>(1))
+      if (type.CastsTo(MetaDataOf<Depth32>(), 1, true))
          return VK_FORMAT_D32_SFLOAT;
 
-      if (type->CastsTo<Float, true>(1))
+      if (type.CastsTo(MetaDataOf<float>(), 1, true))
          return VK_FORMAT_R32_SFLOAT;
 
-      if (type->CastsTo<uint8_t, true>(4))
+      if (type.CastsTo(MetaDataOf<uint8_t>(), 4, true))
          return reverse ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
-      if (type->CastsTo<int8_t, true>(4))
+      if (type.CastsTo(MetaDataOf<int8_t>(), 4, true))
          return reverse ? VK_FORMAT_B8G8R8A8_SNORM : VK_FORMAT_R8G8B8A8_SNORM;
-      if (type->CastsTo<uint16_t, true>(2))
+      if (type.CastsTo(MetaDataOf<uint16_t>(), 2, true))
          return VK_FORMAT_R16G16_UNORM;
-      if (type->CastsTo<int16_t, true>(2))
+      if (type.CastsTo(MetaDataOf<int16_t>(), 2, true))
          return VK_FORMAT_R16G16_SNORM;
 
-      if (type->CastsTo<uint32_t, true>(1))
+      if (type.CastsTo(MetaDataOf<uint32_t>(), 1, true))
          return VK_FORMAT_R32_UINT;
-      if (type->CastsTo<int32_t, true>(1))
+      if (type.CastsTo(MetaDataOf<int32_t>(), 1, true))
          return VK_FORMAT_R32_SINT;
       break;
    case 6:
-      if (type->CastsTo<uint16_t, true>(3))
+      if (type.CastsTo(MetaDataOf<uint16_t>(), 3, true))
          return VK_FORMAT_R16G16B16_UNORM;
-      if (type->CastsTo<int16_t, true>(3))
+      if (type.CastsTo(MetaDataOf<int16_t>(), 3, true))
          return VK_FORMAT_R16G16B16_SNORM;
       break;
    case 8:
-      if (type->CastsTo<Float, true>(2))
+      if (type.CastsTo(MetaDataOf<float>(), 2, true))
          return VK_FORMAT_R32G32_SFLOAT;
-      if (type->CastsTo<Double, true>(1))
+      if (type.CastsTo(MetaDataOf<double>(), 1, true))
          return VK_FORMAT_R64_SFLOAT;
 
-      if (type->CastsTo<uint16_t, true>(4))
+      if (type.CastsTo(MetaDataOf<uint16_t>(), 4, true))
          return VK_FORMAT_R16G16B16A16_UNORM;
-      if (type->CastsTo<int16_t, true>(4))
+      if (type.CastsTo(MetaDataOf<int16_t>(), 4, true))
          return VK_FORMAT_R16G16B16A16_SNORM;
 
-      if (type->CastsTo<uint32_t, true>(2))
+      if (type.CastsTo(MetaDataOf<uint32_t>(), 2, true))
          return VK_FORMAT_R32G32_UINT;
-      if (type->CastsTo<int32_t, true>(2))
+      if (type.CastsTo(MetaDataOf<int32_t>(), 2, true))
          return VK_FORMAT_R32G32_SINT;
 
-      if (type->CastsTo<uint64_t, true>(1))
+      if (type.CastsTo(MetaDataOf<uint64_t>(), 1, true))
          return VK_FORMAT_R64_UINT;
-      if (type->CastsTo<int64_t, true>(1))
+      if (type.CastsTo(MetaDataOf<int64_t>(), 1, true))
          return VK_FORMAT_R64_SINT;
       break;
    case 12:
-      if (type->CastsTo<Float, true>(3))
+      if (type.CastsTo(MetaDataOf<float>(), 3, true))
          return VK_FORMAT_R32G32B32_SFLOAT;
 
-      if (type->CastsTo<uint32_t, true>(3))
+      if (type.CastsTo(MetaDataOf<uint32_t>(), 3, true))
          return VK_FORMAT_R32G32B32_UINT;
-      if (type->CastsTo<int32_t, true>(3))
+      if (type.CastsTo(MetaDataOf<int32_t>(), 3, true))
          return VK_FORMAT_R32G32B32_SINT;
       break;
    case 16:
-      if (type->CastsTo<Float, true>(4))
+      if (type.CastsTo(MetaDataOf<float>(), 4, true))
          return VK_FORMAT_R32G32B32A32_SFLOAT;
-      if (type->CastsTo<Double, true>(2))
+      if (type.CastsTo(MetaDataOf<double>(), 2, true))
          return VK_FORMAT_R64G64_SFLOAT;
 
-      if (type->CastsTo<uint32_t, true>(4))
+      if (type.CastsTo(MetaDataOf<uint32_t>(), 4, true))
          return VK_FORMAT_R32G32B32A32_UINT;
-      if (type->CastsTo<int32_t, true>(4))
+      if (type.CastsTo(MetaDataOf<int32_t>(), 4, true))
          return VK_FORMAT_R32G32B32A32_SINT;
 
-      if (type->CastsTo<uint64_t, true>(2))
+      if (type.CastsTo(MetaDataOf<uint64_t>(), 2, true))
          return VK_FORMAT_R64G64_UINT;
-      if (type->CastsTo<int64_t, true>(2))
+      if (type.CastsTo(MetaDataOf<int64_t>(), 2, true))
          return VK_FORMAT_R64G64_SINT;
       break;
    case 24:
-      if (type->CastsTo<Double, true>(3))
+      if (type.CastsTo(MetaDataOf<double>(), 3, true))
          return VK_FORMAT_R64G64B64_SFLOAT;
 
-      if (type->CastsTo<uint64_t, true>(3))
+      if (type.CastsTo(MetaDataOf<uint64_t>(), 3, true))
          return VK_FORMAT_R64G64B64_UINT;
-      if (type->CastsTo<int64_t, true>(3))
+      if (type.CastsTo(MetaDataOf<int64_t>(), 3, true))
          return VK_FORMAT_R64G64B64_SINT;
       break;
    case 32:
-      if (type->CastsTo<Double, true>(4))
+      if (type.CastsTo(MetaDataOf<double>(), 4, true))
          return VK_FORMAT_R64G64B64A64_SFLOAT;
 
-      if (type->CastsTo<uint64_t, true>(4))
+      if (type.CastsTo(MetaDataOf<uint64_t>(), 4, true))
          return VK_FORMAT_R64G64B64A64_UINT;
-      if (type->CastsTo<int64_t, true>(4))
+      if (type.CastsTo(MetaDataOf<int64_t>(), 4, true))
          return VK_FORMAT_R64G64B64A64_SINT;
       break;
    default:
@@ -186,19 +246,27 @@ inline DMeta VkFormatToDMeta(const VkFormat& type, bool& reverse) {
       case VK_FORMAT_R32_SFLOAT: 
          return MetaOf<Red32>();
       case VK_FORMAT_R64_SFLOAT: 
-         return MetaOf<Double>();
+         return MetaOf<double>();
       case VK_FORMAT_R32G32_SFLOAT: 
          return MetaOf<Vec2f>();
       case VK_FORMAT_R64G64_SFLOAT: 
          return MetaOf<Vec2d>();
-      case VK_FORMAT_R8G8B8_UNORM: case VK_FORMAT_B8G8R8_UNORM: 
+      // LOCAL (not upstream): only the B-first format is reversed; marking
+      // both reversed made a B8G8R8_UNORM swapchain get a R8G8B8_UNORM view (R/B swap).
+      case VK_FORMAT_R8G8B8_UNORM:
+         return MetaOf<RGB>();
+      case VK_FORMAT_B8G8R8_UNORM:
          reverse = true;
          return MetaOf<RGB>();
       case VK_FORMAT_R32G32B32_SFLOAT:   
          return MetaOf<RGB96>();
       case VK_FORMAT_R64G64B64_SFLOAT:   
          return MetaOf<Vec3d>();
-      case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_B8G8R8A8_UNORM:
+      // LOCAL (not upstream): only the B-first format is reversed; marking
+      // both reversed made a B8G8R8A8_UNORM swapchain get a R8G8B8A8_UNORM view (R/B swap).
+      case VK_FORMAT_R8G8B8A8_UNORM:
+         return MetaOf<RGBA>();
+      case VK_FORMAT_B8G8R8A8_UNORM:
          reverse = true;
          return MetaOf<RGBA>();
       case VK_FORMAT_R32G32B32A32_SFLOAT:   
@@ -277,17 +345,17 @@ constexpr VkShaderStageFlagBits AsVkStage(ShaderStage::Enum stage) noexcept {
 ///   @param meta - the primitive type                                        
 ///   @return the vulkan equivalent                                           
 inline VkPrimitiveTopology AsVkPrimitive(DMeta meta) {
-   if (meta->CastsTo<A::Point>())
+   if (meta.CastsTo(MetaDataOf<Math::Point>()))
       return VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
-   if (meta->CastsTo<A::TriangleStrip>())
+   if (meta.CastsTo(MetaDataOf<Math::TriangleStrip>()))
       return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
-   if (meta->CastsTo<A::TriangleFan>())
+   if (meta.CastsTo(MetaDataOf<Math::TriangleFan>()))
       return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
-   if (meta->CastsTo<A::Triangle>())
+   if (meta.CastsTo(MetaDataOf<Math::Triangle>()))
       return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-   if (meta->CastsTo<A::LineStrip>())
+   if (meta.CastsTo(MetaDataOf<Math::LineStrip>()))
       return VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
-   if (meta->CastsTo<A::Line>())
+   if (meta.CastsTo(MetaDataOf<Math::Line>()))
       return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
 
    LglsError("Unsupported topology");
@@ -299,44 +367,7 @@ inline VkPrimitiveTopology AsVkPrimitive(DMeta meta) {
 ///   @param color - the color to convert to RGBAf                            
 ///   @return a floating point RGBA vector                                    
 inline RGBAf AnyColorToVector(const Many& color) {
-   const auto ctype = color.GetType();
-   LglsAssert(ctype, "No color type");
-   const auto rmember = ctype->GetMember(MetaOf<Tags::R>());
-   const auto gmember = ctype->GetMember(MetaOf<Tags::G>());
-   const auto bmember = ctype->GetMember(MetaOf<Tags::B>());
-   const auto amember = ctype->GetMember(MetaOf<Tags::A>());
-
-   // Inspect the data pack, what color components does it contain?     
-   const auto rChannel = color.GetMember(*rmember, 0);
-   const auto gChannel = color.GetMember(*gmember, 0);
-   const auto bChannel = color.GetMember(*bmember, 0);
-   const auto aChannel = color.GetMember(*amember, 0);
-
-   // Get the values (and normalize them if we have to)                 
-   RGBAf result;
-   if (rChannel) {
-      result[0] = rChannel.As<Real>();
-      if (rChannel.CastsTo<A::Integer>())
-         result[0] /= 255.0f;
-   }
-   
-   if (gChannel) {
-      result[1] = gChannel.As<Real>();
-      if (gChannel.CastsTo<A::Integer>())
-         result[1] /= 255.0f;
-   }
-
-   if (bChannel) {
-      result[2] = bChannel.As<Real>();
-      if (bChannel.CastsTo<A::Integer>())
-         result[2] /= 255.0f;
-   }
-
-   if (aChannel) {
-      result[3] = aChannel.As<Real>();
-      if (aChannel.CastsTo<A::Integer>())
-         result[3] /= 255.0f;
-   }
-
-   return result;
+   // LOCAL (not upstream): the member-reflection API used here was removed
+   // on wip; the function is unused inside the module, so only convert.
+   return color.template As<RGBAf>();
 }

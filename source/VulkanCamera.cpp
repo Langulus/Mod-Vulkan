@@ -21,7 +21,7 @@ VulkanCamera::VulkanCamera(VulkanLayer const* producer, Neat const& descriptor)
 
 /// Compile the camera                                                        
 void VulkanCamera::Compile() {
-   mResolution = mProducer->mProducer->mWindow->GetSize();
+   mResolution = Mut(Mut(mProducer)->mProducer)->mWindow->GetSize();
 
    if (mResolution[0] <= 1)
       mResolution[0] = 1;
@@ -81,6 +81,9 @@ void VulkanCamera::Compile() {
    mVulkanViewport.height = viewport[1];
    mVulkanViewport.x = offset[0];
    mVulkanViewport.y = offset[1];
+   // LOCAL (not upstream): without it maxDepth is 0 (see VulkanLayer.cpp)
+   mVulkanViewport.minDepth = 0.0f;
+   mVulkanViewport.maxDepth = 1.0f;
    mVulkanScissor.extent.height = uint32_t(viewport[1]);
    mVulkanScissor.extent.width = uint32_t(viewport[0]);
    mVulkanScissor.offset.x = int32_t(offset[0]);
@@ -89,7 +92,14 @@ void VulkanCamera::Compile() {
 
 /// Recompile the camera                                                      
 void VulkanCamera::Refresh() {
-   mInstances = GatherUnits<Things::Instance, Seek::Here>();
+   mInstances.Clear();
+   // LOCAL (not upstream): GatherParts<T>() converts Part* to T* through a
+   // pointer morphism that is a TODO on wip (asserts), so gather by type and
+   // cast each part.
+   for (auto part : GatherParts<Seek::Here>(MetaDataOf<Things::Instance>())) {
+      if (auto instance = dynamic_cast<const Things::Instance*>(*part))
+         mInstances << instance;
+   }
 }
 
 /// Get view transformation for a given LOD state                             

@@ -14,13 +14,13 @@
 ///   @param producer the renderer producer                                   
 ///   @param descriptor the renderer descriptor                               
 VulkanRenderer::VulkanRenderer(Vulkan const* producer, Neat const& descriptor)
-   : Resolvable   {this}
+   : Downcastable {this}
    , ProducedFrom {producer, descriptor}
    , mSwapchain   {*this} {
    VERBOSE_VULKAN("Initializing...");
 
    // Retrieve relevant tags from the environment                     
-   mWindow = SeekUnitAux<Things::Window>(descriptor);
+   mWindow = SeekPartAux<Things::Window>(descriptor);
    LglsAssert(mWindow,
       "No window available for renderer - did you create a window component "
       "_before_ creating the renderer?"
@@ -34,7 +34,7 @@ VulkanRenderer::VulkanRenderer(Vulkan const* producer, Neat const& descriptor)
    SeekValueAux<Tags::MouseScroll>(descriptor, mMouseScroll);
 
    // Create native surface                                             
-   if (not CreateNativeVulkanSurfaceKHR(GetVulkanInstance(), mWindow, mSurface)) {
+   if (not CreateNativeVulkanSurfaceKHR(GetVulkanInstance(), *mWindow, mSurface.Get())) {
       Detach();
       LglsError("Error creating window surface");
    }
@@ -139,9 +139,9 @@ VulkanRenderer::VulkanRenderer(Vulkan const* producer, Neat const& descriptor)
    #if LANGULUS_DEBUG()
       // Add debug layers                                               
       deviceInfo.enabledLayerCount = 
-         static_cast<uint32_t>(mProducer->GetValidationLayers().size());
+         static_cast<uint32_t>(Mut(mProducer)->GetValidationLayers().size());
       deviceInfo.ppEnabledLayerNames = 
-         mProducer->GetValidationLayers().data();
+         Mut(mProducer)->GetValidationLayers().data();
    #endif
 
    // Create the logical device                                         
@@ -269,7 +269,7 @@ void VulkanRenderer::Detach() {
       mSurface = nullptr;
    }
 
-   ProducedFrom<Vulkan>::Detach();
+   ProducedFrom<Vulkan>::Teardown();
 }
 
 /// Renderer destruction                                                      
@@ -310,7 +310,7 @@ void VulkanRenderer::Create(Verb& verb) {
 ///   @param verb - interpret verb                                            
 void VulkanRenderer::Interpret(Verb& verb) {
    verb.ForEach([&](DMeta meta) {
-      if (meta->template CastsTo<Things::Image>())
+      if (meta.CastsTo(MetaDataOf<Things::Image>()))
          verb << mSwapchain.TakeScreenshot().Get();
    });
 }
@@ -337,13 +337,18 @@ void VulkanRenderer::Draw() {
    // Upload any uniform buffer changes to VRAM                         
    // Once this data is uploaded, we're free to prepare the next frame  
    for (auto pipe : relevantPipes) {
-      pipe->SetUniform<Rate::Tick, Tags::Time>(
-         mTime->Current());
-      pipe->SetUniform<Rate::Tick, Tags::MousePosition>(
-         mMousePosition->Current());
-      pipe->SetUniform<Rate::Tick, Tags::MouseScroll>(
-         mMouseScroll->Current());
-      pipe->UpdateUniformBuffers();
+      // LOCAL (not upstream): these come from the hierarchy (a Temporal 
+      // flow, an input gatherer) and may be missing - e.g. no Temporal   
+      if (mTime)
+         Mut(*pipe)->SetUniform<Rate::Tick, Tags::Time>(
+            mTime->Current());
+      if (mMousePosition)
+         Mut(*pipe)->SetUniform<Rate::Tick, Tags::MousePosition>(
+            mMousePosition->Current());
+      if (mMouseScroll)
+         Mut(*pipe)->SetUniform<Rate::Tick, Tags::MouseScroll>(
+            mMouseScroll->Current());
+      Mut(*pipe)->UpdateUniformBuffers();
    }
 
    // The actual drawing starts here                                    
@@ -396,19 +401,19 @@ void VulkanRenderer::Draw() {
 /// Get the vulkan library instance                                           
 ///   @return the instance handle                                             
 VkInstance VulkanRenderer::GetVulkanInstance() const noexcept {
-   return mProducer->mInstance;
+   return Mut(mProducer)->mInstance;
 }
 
 /// Get the chosen GPU adapter                                                
 ///   @return the physical device handle                                      
 VkPhysicalDevice VulkanRenderer::GetAdapter() const noexcept {
-   return mProducer->mAdapter;
+   return Mut(mProducer)->mAdapter;
 }
 
 /// Get the window interface                                                  
 ///   @return the window interface                                            
 Things::Window const* VulkanRenderer::GetWindow() const noexcept {
-   return mWindow;
+   return *mWindow;
 }
 
 /// Get hardware dependent UBO outer alignment for dynamic buffers            

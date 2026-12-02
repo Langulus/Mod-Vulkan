@@ -6,8 +6,9 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later                                 
 ///                                                                           
 #include "../Vulkan.hpp"
-#include <Math/Normal.hpp>
-#include <Math/Sampler.hpp>
+#include "../LocalFindContent.hpp"
+#include <Langulus/Math/Normal.hpp>
+#include <Langulus/Math/Sampler.hpp>
 
 #if 0
    #define VERBOSE_VKGEOMETRY(...) Logger::Verbose(this, __VA_ARGS__)
@@ -20,7 +21,7 @@
 ///   @param container container to scan                                      
 ///   @param indexData [out] whether or not index data is available           
 ///   @return true if container has vectors                                   
-inline bool IsVertexData(const Block<>& container, bool& indexData) {
+inline bool IsVertexData(const Many& container, bool& indexData) {
    if (container.CastsTo<Topology>()
    or  container.CastsTo<Normal>()
    or  container.CastsTo<Sampler>()
@@ -29,7 +30,7 @@ inline bool IsVertexData(const Block<>& container, bool& indexData) {
       return true;
    }
 
-   if (container.CastsTo<Integer>(1)) {
+   if (container.CastsTo<uint32_t>(1) or container.CastsTo<uint16_t>(1) or container.CastsTo<uint8_t>(1)) {
       indexData = true;
       return true;
    }
@@ -44,8 +45,10 @@ VulkanGeometry::VulkanGeometry(VulkanRenderer const* producer, Neat const& descr
    : Downcastable {this}
    , ProducedFrom {producer, descriptor} {
    // Scan the descriptor                                               
-   auto& vram = mProducer->mVRAM;
-   descriptor.ForEachDeep([&](Things::Mesh const& mesh) {
+   auto& vram = Mut(mProducer)->mVRAM;
+   // LOCAL (not upstream): the mesh arrives as a pointer, which         
+   // ForEachDeep's exact-type lookup doesn't match - see FindContent      
+   auto withMesh = [&](Things::Mesh const& mesh) {
       VERBOSE_VKGEOMETRY(const auto startTime = SteadyClock::now());
 
       // Create a buffer for each relevant data tag                     
@@ -115,17 +118,25 @@ VulkanGeometry::VulkanGeometry(VulkanRenderer const* producer, Neat const& descr
       // Make sure mView.mPCount means vertex count, and not            
       // primitive count - decay in order to do that                    
       mTopology = mesh.GetTopology();
-      mView = mesh.GetView().Decay();
+      // LOCAL (not upstream): indexed meshes (e.g. Box2) only set       
+      // mIndexCount - Render() draws them by index count, no decay needed
+      if (not mIBuffers.empty() and not mesh.GetView().mPrimitiveCount)
+         mView = mesh.GetView();
+      else
+         mView = mesh.GetView().Decay();
 
       VERBOSE_VKGEOMETRY(Logger::Green, "Data uploaded in VRAM in ",
          SteadyClock::now() - startTime);
-   });
+   };
+
+   if (auto mesh = FindContent<Things::Mesh>(descriptor))
+      withMesh(*mesh);
 }
 
 /// VRAM destruction                                                          
 VulkanGeometry::~VulkanGeometry() {
    // Destroy allocated buffers                                         
-   auto& vram = mProducer->mVRAM;
+   auto& vram = Mut(mProducer)->mVRAM;
    for (auto& item : mVBuffers)
       vram.DestroyBuffer(item);
    for (auto& item : mIBuffers)
@@ -141,7 +152,7 @@ VulkanGeometry::~VulkanGeometry() {
 /// Bind the vertex & index buffers                                           
 void VulkanGeometry::Bind() const {
    // Bind each vertex buffers                                          
-   const auto cmdbuffer = mProducer->GetRenderCB();
+   const auto cmdbuffer = Mut(mProducer)->GetRenderCB();
    for (uint32_t i = 0; i < mVBuffers.size(); ++i) {
       vkCmdBindVertexBuffers(
          cmdbuffer, i, 1, 
@@ -163,7 +174,7 @@ void VulkanGeometry::Bind() const {
 
 /// Render the vertex & index buffers                                         
 void VulkanGeometry::Render() const {
-   const auto cmdbuffer = mProducer->GetRenderCB();
+   const auto cmdbuffer = Mut(mProducer)->GetRenderCB();
    if (mIBuffers.empty()) {
       // Draw unindexed                                                 
       vkCmdDraw(

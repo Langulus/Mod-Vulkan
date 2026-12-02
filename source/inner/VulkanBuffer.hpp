@@ -6,8 +6,8 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later                                 
 ///                                                                           
 #pragma once
-#include "../Common.hpp"
-#include <Langulus/Image.hpp>
+#include "../Export.hpp"
+#include <Langulus/CppAPI/Image.hpp>
 
 
 ///                                                                           
@@ -18,19 +18,19 @@ protected:
    friend struct VulkanMemory;
 
    // Memory associated with buffer                                     
-   Own<VkDeviceMemory> mMemory;
+   VkOwn<VkDeviceMemory> mMemory;
    // Device associated with the buffer                                 
-   Own<VkDevice> mDevice;
+   VkOwn<VkDevice> mDevice;
 
 public:
-   NOD() bool IsValid() const noexcept;
+   [[nodiscard]] bool IsValid() const noexcept;
    void Reset() noexcept;
    bool Upload(Offset, Size, const void*) const;
    Byte* Lock(Offset, Size) const;
    void Unlock() const;
 
-   NOD() auto& GetDevice() const noexcept { return mDevice; }
-   NOD() auto& GetMemory() const noexcept { return mMemory; }
+   [[nodiscard]] auto& GetDevice() const noexcept { return mDevice; }
+   [[nodiscard]] auto& GetMemory() const noexcept { return mMemory; }
 };
 
 
@@ -44,13 +44,13 @@ protected:
    // Meta                                                              
    DMeta mMeta {};
    // Buffer                                                            
-   Own<VkBuffer> mBuffer;
+   VkOwn<VkBuffer> mBuffer;
 
 public:
-   NOD() bool IsValid() const noexcept;
+   [[nodiscard]] bool IsValid() const noexcept;
    void Reset() noexcept;
-   NOD() DMeta GetMeta() const noexcept;
-   NOD() const VkBuffer& GetBuffer() const noexcept;
+   [[nodiscard]] DMeta GetMeta() const noexcept;
+   [[nodiscard]] const VkBuffer& GetBuffer() const noexcept;
 };
 
 
@@ -64,18 +64,18 @@ protected:
    // Meta                                                              
    ImageView mView;
    // Buffer                                                            
-   Own<VkImage> mBuffer;
+   VkOwn<VkImage> mBuffer;
    // VRAM image info                                                   
    VkImageCreateInfo mInfo {};
 
 public:
    static VulkanImage FromSwapchain(const VkDevice&, const VkImage&, ImageView const&) noexcept;
 
-   NOD() bool IsValid() const noexcept;
+   [[nodiscard]] bool IsValid() const noexcept;
    void Reset() noexcept;
-   NOD() ImageView const& GetView() const noexcept;
-   NOD() VkImage GetImage() const noexcept;
-   NOD() const VkImageCreateInfo& GetImageCreateInfo() const noexcept;
+   [[nodiscard]] ImageView const& GetView() const noexcept;
+   [[nodiscard]] VkImage GetImage() const noexcept;
+   [[nodiscard]] const VkImageCreateInfo& GetImageCreateInfo() const noexcept;
 };
 
 #include "VulkanBuffer.inl"

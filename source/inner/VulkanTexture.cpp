@@ -6,6 +6,7 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later                                 
 ///                                                                           
 #include "../Vulkan.hpp"
+#include "../LocalFindContent.hpp"
 
 #if 0
    #define VERBOSE_VKTEXTURE(...) Logger::Verbose(this, __VA_ARGS__)
@@ -20,19 +21,20 @@
 VulkanTexture::VulkanTexture(VulkanRenderer const* producer, Neat const& descriptor)
    : Downcastable {this}
    , ProducedFrom {producer, descriptor} {
-   descriptor.ForEachDeep([&](Things::Image const& content) {
-      Upload(content);
-   });
+   // LOCAL (not upstream): the image arrives as a pointer, which
+   // ForEachDeep's exact-type lookup doesn't match - see FindContent
+   if (auto content = FindContent<Things::Image>(descriptor))
+      Upload(*content);
 }
 
 /// VRAM texture destructor                                                   
 VulkanTexture::~VulkanTexture() {
    if (mSampler)
-      vkDestroySampler(mProducer->mDevice, mSampler, nullptr);
+      vkDestroySampler(Mut(mProducer)->mDevice, mSampler, nullptr);
    if (mImageView)
-      vkDestroyImageView(mProducer->mDevice, mImageView, nullptr);
+      vkDestroyImageView(Mut(mProducer)->mDevice, mImageView, nullptr);
    if (mImage.GetImage())
-      mProducer->mVRAM.DestroyImage(mImage);
+      Mut(mProducer)->mVRAM.DestroyImage(mImage);
 }
 
 /// Initialize from the provided content                                      
@@ -40,12 +42,20 @@ VulkanTexture::~VulkanTexture() {
 void VulkanTexture::Upload(Things::Image const& content) {
    // Check if any data was found                                       
    //const auto startTime = SteadyClock::Now();
-   const auto pixels = content.GetDataList<Tags::Color>();
+   // LOCAL (not upstream): GetDataList is the list of data blocks, so its 
+   // GetRaw() uploaded the blocks' headers as pixels - use the 1st block 
+   const auto pixels = content.GetData<Tags::Color>();
    LglsAssert(pixels && *pixels, "Can't generate texture - no color data found");
+   // LOCAL (not upstream): Art::Commit(Abandon(Bytes)) keeps the Bytes as 
+   // a single element (count 1, 32 bytes of container header) instead of 
+   // absorbing it - unwrap to reach the actual pixel bytes                 
+   const void* pixelData = pixels->GetRaw();
+   if (pixels->template IsExact<Bytes>() and pixels->GetCount() == 1)
+      pixelData = pixels->template As<Bytes>().GetRaw();
 
    // Copy base view and create image                                   
    // Beware, the VRAM image may have a different internal format       
-   auto& vram = mProducer->mVRAM;
+   auto& vram = Mut(mProducer)->mVRAM;
    mView = content.GetView();
    mImage = vram.CreateImage(
       mView, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT
@@ -63,7 +73,7 @@ void VulkanTexture::Upload(Things::Image const& content) {
 
    if (mImage.GetView().mFormat == content.GetView().mFormat) {
       // Formats match, directly upload the dense memory                
-      stager.Upload(0, totalVramBytes, pixels->GetRaw());
+      stager.Upload(0, totalVramBytes, pixelData);
    }
    else {
       // Add an alpha channel                                           
@@ -74,7 +84,7 @@ void VulkanTexture::Upload(Things::Image const& content) {
       );
 
       auto rawTo = stager.Lock(0, totalVramBytes);
-      auto rawFrom = pixels->GetRaw();
+      auto rawFrom = static_cast<const uint8_t*>(pixelData);
       const auto strideTo = mImage.GetView().GetPixelBytesize();
       const auto strideFrom = content.GetView().GetPixelBytesize();
       for (uint32_t pixel = 0; pixel < mView.GetPixelCount(); ++pixel) {
@@ -201,7 +211,7 @@ void VulkanTexture::Upload(Things::Image const& content) {
    samplerInfo.minLod = 0.0f;
    samplerInfo.maxLod = 0.0f;
 
-   if (vkCreateSampler(mProducer->mDevice, &samplerInfo, nullptr, &mSampler.Get()))
+   if (vkCreateSampler(Mut(mProducer)->mDevice, &samplerInfo, nullptr, &mSampler.Get()))
       throw Exception("Can't create vulkan sampler");
 
    VERBOSE_VKTEXTURE(Logger::Green, "Data uploaded in VRAM for ",

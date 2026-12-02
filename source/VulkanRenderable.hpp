@@ -25,7 +25,7 @@ protected:
 
    // Precompiled instances and levels, updated on Refresh()            
    TMany<Things::Instance const*> mInstances;
-   TRange<Level> mLevelRange;
+   LevelRange mLevelRange;
    Ref<Things::Material> mMaterialContent;
    Ref<Things::Mesh> mGeometryContent;
    Ref<Things::Image> mTextureContent;

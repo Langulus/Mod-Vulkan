@@ -8,7 +8,7 @@
 #pragma once
 #include "Export.hpp"
 #include <Langulus/CppAPI/Physical.hpp>
-#include <Math/Range.hpp>
+#include <Langulus/Math/Range.hpp>
  
 
 ///                                                                           

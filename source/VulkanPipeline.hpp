@@ -7,7 +7,7 @@
 ///                                                                           
 #pragma once
 #include "inner/UBO.hpp"
-#include <Math/Blend.hpp>
+#include "inner/VulkanTexture.hpp"
 #include <Langulus/CppAPI/Mesh.hpp>
 #include <Langulus/CppAPI/IO.hpp>
 
@@ -40,21 +40,21 @@ private:
    // Shaders                                                           
    Ref<const VulkanShader> mStages[ShaderStage::Counter];
    // The graphics pipeline                                             
-   Own<VkPipeline> mPipeline;
+   VkOwn<VkPipeline> mPipeline;
    // The rendering pipeline layout                                     
-   Own<VkPipelineLayout> mPipeLayout;
+   VkOwn<VkPipelineLayout> mPipeLayout;
 
    // Pool for UBO sets                                                 
-   Own<VkDescriptorPool> mUBOPool;
+   VkOwn<VkDescriptorPool> mUBOPool;
 
    // UBO set layouts                                                   
-   Own<UBOLayout> mStaticUBOLayout;
-   Own<UBOLayout> mDynamicUBOLayout;
-   Own<UBOLayout> mSamplersUBOLayout;
+   VkOwn<UBOLayout> mStaticUBOLayout;
+   VkOwn<UBOLayout> mDynamicUBOLayout;
+   VkOwn<UBOLayout> mSamplersUBOLayout;
 
    // Sets of uniform buffer objects                                    
-   Own<VkDescriptorSet> mStaticUBOSet;
-   Own<VkDescriptorSet> mDynamicUBOSet;
+   VkOwn<VkDescriptorSet> mStaticUBOSet;
+   VkOwn<VkDescriptorSet> mDynamicUBOSet;
 
    // Uniform buffer objects for each RefreshRate                       
    DataUBO<false> mStaticUBO[RRate::StaticUniformCount ];
@@ -69,15 +69,33 @@ private:
    // Vertex input assembly descriptor                                  
    VertexAssembly mAssembly {};
    // Topology                                                          
-   Topology mPrimitive {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+   VkPrimitiveTopology mPrimitive {VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
    // Blending mode (participates in hash)                              
    BlendMode mBlendMode {BlendMode::Alpha};
-   // Toggle depth testing and writing                                  
+   // Toggle depth testing and writing
    bool mDepth {true};
+
+   // LOCAL (not upstream): built-in 2D path - hand-written GLSL instead
+   // of the Mod-Assets-Materials generator (unfinished on wip)
+   bool mBuiltin2D {false};
+   std::vector<VertexBinding> mBuiltinBindings;
+   std::vector<VertexAttribute> mBuiltinAttributes;
+   // Textured variant: one texture per pipeline (the pipeline recipe
+   // already contains the image), bound as set 2, binding 0
+   Ref<const VulkanTexture> mBuiltinTexture;
+   VkOwn<UBOLayout> mBuiltinSamplerLayout;
+   VkOwn<VkDescriptorSet> mBuiltinSamplerSet;
+   void UseBuiltin2D(Things::Mesh const&, Things::Image const*);
+   void CreateBuiltinSamplerSet();
+   void BindBuiltinSamplerSet() const;
 
    // Subscribers                                                       
    TMany<PipeSubscriber> mSubscribers;
-   TMany<const VulkanGeometry*> mGeometries;
+   // LOCAL (not upstream): a per-frame cache of non-owning pointers. As a
+   // TMany it reference-counted them, but SetUniform assigns through    
+   // operator[] (no reference added) and Clear() released one anyway -> 
+   // "Dead instance resurrection/overkill"                               
+   std::vector<const VulkanGeometry*> mGeometries;
 
    static auto FromFile(Things::File const&) -> Recipe;
    static auto FromMesh(Things::Mesh const&) -> Recipe;
@@ -100,19 +118,22 @@ public:
    ///   @param value the value to use                                        
    ///   @param index the index of the uniform of this kind                   
    ///                used as ID only when setting a texture                  
-   template<RRate RATE, CT::Trait TRAIT, CT::Data DATA>
+   template<RRate RATE, CT::DefineTag TRAIT, class DATA>
    void SetUniform(const DATA& value, Offset index = 0) {
-      if constexpr (Same<DATA, VulkanTexture>) {
+      if constexpr (::std::is_same_v<::std::remove_cvref_t<::std::remove_pointer_t<DATA>>, VulkanTexture>) {
          static_assert(RATE == Rate::Renderable,
             "Setting a texture requires Rate::Renderable");
+         // LOCAL (not upstream): the built-in 2D path binds its texture once
+         if (mBuiltin2D)
+            return;
          // Set the sampler with the given index                        
-         mSamplerUBO[mSubscribers.Last().samplerSet].Set(value, index);
+         mSamplerUBO[mSubscribers[Index::Last].samplerSet].Set(value, index);
       }
-      else if constexpr (Same<DATA, VulkanGeometry>) {
+      else if constexpr (::std::is_same_v<::std::remove_cvref_t<::std::remove_pointer_t<DATA>>, VulkanGeometry>) {
          static_assert(RATE == Rate::Renderable,
             "Setting a geometry stream requires Rate::Renderable");
          // Set the geometry stream                                     
-         mGeometries[mSubscribers.Last().geometrySet] = value;
+         mGeometries[mSubscribers[Index::Last].geometrySet] = value;
       }
       else if constexpr (RATE.IsStaticUniform()) {
          // Set a static uniform                                        
@@ -157,7 +178,7 @@ public:
 
          if constexpr (RATE == Rate::Instance) {
             // Push a new subscriber only on new instance               
-            PipeSubscriber newSubscriber = mSubscribers.Last();
+            PipeSubscriber newSubscriber = mSubscribers[Index::Last];
             Offset i = 0;
             for (auto ubo : mRelevantDynamicDescriptors)
                newSubscriber.offsets[i++] = ubo->GetOffset();
@@ -165,7 +186,7 @@ public:
             if constexpr (SUBSCRIBE)
                mSubscribers << newSubscriber;
             else {
-               ::std::swap(mSubscribers.Last(), newSubscriber);
+               ::std::swap(mSubscribers[Index::Last], newSubscriber);
                return newSubscriber;
             }
          }

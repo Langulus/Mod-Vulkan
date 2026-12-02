@@ -42,23 +42,37 @@ VulkanShader::VulkanShader(VulkanRenderer const* producer, Neat const& descripto
       },
       [this](const Things::Material* material) {
          // Access input mappings                                       
-         const auto uniforms = material->template GetDataList<Tags::Trait>();
-         if (uniforms and not *uniforms) {
-            // Add relevant inputs                                      
-            const auto index = RRate(RRate::StagesBegin + mStage).GetInputIndex();
-            auto& inputs = uniforms->template As<TMany<Trait>>(index);
-            for (auto& attribute : inputs)
-               AddInput(attribute);
-         }
+         const auto index = RRate(RRate::StagesBegin + mStage).GetInputIndex();
+         for (auto& attribute : material->GetInputs(index))
+            AddInput(attribute);
       }
    );
+
+   // LOCAL (not upstream): Neat::ForEachDeep looks buckets up by the     
+   // lambdas' exact types and matched nothing here (code and stage were 
+   // in the descriptor, but no lambda ran). Scan the buckets directly.  
+   descriptor.ForEachData([this](Many const& bucket) {
+      auto scan = [this](Many const& block) {
+         if (not block.GetCount())
+            return;
+         if (not mCode and block.template IsExact<Text>())
+            mCode = block.template As<Text>();
+         else if (block.template IsExact<ShaderStage::Enum>())
+            mStage = block.template As<ShaderStage::Enum>();
+      };
+      if (bucket.IsDeep())
+         bucket.ForEach([&](Many const& inner) { scan(inner); });
+      else
+         scan(bucket);
+      return Loop::Continue;
+   });
 }
 
 /// Component destruction                                                     
 VulkanShader::~VulkanShader() {
    if (mStageDescription.module) {
       vkDestroyShaderModule(
-         mProducer->mDevice, 
+         Mut(mProducer)->mDevice, 
          mStageDescription.module, 
          nullptr
       );
@@ -71,7 +85,7 @@ const Shader& VulkanShader::Compile() const {
    if (mCompiled)
       return mStageDescription;
 
-   const auto device = mProducer->mDevice;
+   const auto device = Mut(mProducer)->mDevice;
    //const auto startTime = SteadyClock::Now();
 
    // Compiling with optimizing                                         
@@ -100,7 +114,7 @@ const Shader& VulkanShader::Compile() const {
 
    // Compile to binary                                                 
    const auto assembly = compiler.CompileGlslToSpv(
-      mCode.Terminate().GetRaw(), kind, "whatever", options
+      mCode.GetRaw(), kind, "whatever", options
    );
 
    if (assembly.GetCompilationStatus() != shaderc_compilation_status_success) {
@@ -135,7 +149,7 @@ const Shader& VulkanShader::Compile() const {
 
 /// Bind vertex input                                                         
 ///   @param input type to bind                                               
-void VulkanShader::AddInput(const Trait& input) {
+void VulkanShader::AddInput(const Tag& input) {
    // On non-vertex shaders - only populate the inputs without          
    // generating code                                                   
    switch (mStage) {
@@ -155,27 +169,27 @@ void VulkanShader::AddInput(const Trait& input) {
 
    const auto uidx = static_cast<uint32_t>(mBindings.size());
    const auto meta = input.GetType();
-   RTTI::Base inputBase;
+   RTTI::DefinitionData::Base inputBase;
    VkFormat vkt = VK_FORMAT_UNDEFINED;
 
    // Single precision                                                  
-   if (meta->GetBase<Vec4f>(0, inputBase) and inputBase.mBinaryCompatible)
-      vkt = AsVkFormat(inputBase.mType);
-   else if (meta->GetBase<Vec3f>(0, inputBase) and inputBase.mBinaryCompatible)
-      vkt = AsVkFormat(inputBase.mType);
-   else if (meta->GetBase<Vec2f>(0, inputBase) and inputBase.mBinaryCompatible)
-      vkt = AsVkFormat(inputBase.mType);
-   else if (meta->GetBase<Float>(0, inputBase) and inputBase.mBinaryCompatible)
-      vkt = AsVkFormat(inputBase.mType);
+   if (meta.GetBase(MetaDataOf<Vec4f>(), 0, inputBase) and inputBase.binaryCompatible)
+      vkt = AsVkFormat(DMeta {inputBase.type});
+   else if (meta.GetBase(MetaDataOf<Vec3f>(), 0, inputBase) and inputBase.binaryCompatible)
+      vkt = AsVkFormat(DMeta {inputBase.type});
+   else if (meta.GetBase(MetaDataOf<Vec2f>(), 0, inputBase) and inputBase.binaryCompatible)
+      vkt = AsVkFormat(DMeta {inputBase.type});
+   else if (meta.GetBase(MetaDataOf<float>(), 0, inputBase) and inputBase.binaryCompatible)
+      vkt = AsVkFormat(DMeta {inputBase.type});
    // Double precision                                                  
-   else if (meta->GetBase<Vec4d>(0, inputBase) and inputBase.mBinaryCompatible)
-      vkt = AsVkFormat(inputBase.mType);
-   else if (meta->GetBase<Vec3d>(0, inputBase) and inputBase.mBinaryCompatible)
-      vkt = AsVkFormat(inputBase.mType);
-   else if (meta->GetBase<Vec2d>(0, inputBase) and inputBase.mBinaryCompatible)
-      vkt = AsVkFormat(inputBase.mType);
-   else if (meta->GetBase<Double>(0, inputBase) and inputBase.mBinaryCompatible)
-      vkt = AsVkFormat(inputBase.mType);
+   else if (meta.GetBase(MetaDataOf<Vec4d>(), 0, inputBase) and inputBase.binaryCompatible)
+      vkt = AsVkFormat(DMeta {inputBase.type});
+   else if (meta.GetBase(MetaDataOf<Vec3d>(), 0, inputBase) and inputBase.binaryCompatible)
+      vkt = AsVkFormat(DMeta {inputBase.type});
+   else if (meta.GetBase(MetaDataOf<Vec2d>(), 0, inputBase) and inputBase.binaryCompatible)
+      vkt = AsVkFormat(DMeta {inputBase.type});
+   else if (meta.GetBase(MetaDataOf<double>(), 0, inputBase) and inputBase.binaryCompatible)
+      vkt = AsVkFormat(DMeta {inputBase.type});
    
    if (vkt == VK_FORMAT_UNDEFINED)
       throw Exception("Unsupported base for shader attribute");
@@ -184,7 +198,7 @@ void VulkanShader::AddInput(const Trait& input) {
    VertexBinding bindingDescription {};
    bindingDescription.binding = uidx;
    bindingDescription.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-   bindingDescription.stride = static_cast<uint32_t>(inputBase.mType->mSize);
+   bindingDescription.stride = static_cast<uint32_t>(DMeta {inputBase.type}.GetSize());
    mBindings.push_back(bindingDescription);
 
    VertexAttribute attributeDescription {};

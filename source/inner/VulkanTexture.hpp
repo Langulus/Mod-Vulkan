@@ -23,9 +23,9 @@ private:
    // Image                                                             
    VulkanImage mImage;
    // Image view                                                        
-   Own<VkImageView> mImageView;
+   VkOwn<VkImageView> mImageView;
    // Image sampler                                                     
-   Own<VkSampler> mSampler;
+   VkOwn<VkSampler> mSampler;
 
    void Upload(Things::Image const&);
 

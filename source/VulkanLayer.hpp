@@ -10,7 +10,7 @@
 #include "VulkanRenderable.hpp"
 #include "VulkanLight.hpp"
 #include "inner/VulkanMemory.hpp"
-#include <Annies/TSet.hpp>
+#include <Langulus/TSet.hpp>
 
 struct LayerSubscriber {
    const VulkanPipeline* pipeline {};
@@ -34,9 +34,9 @@ struct RenderConfig {
    mutable VkRenderPassBeginInfo mPassBeginInfo {};
 };
 
-using LevelSet = TOrderedSet<Level>;
-using CameraSet = TUnorderedSet<const VulkanCamera*>;
-using PipelineSet = TUnorderedSet<VulkanPipeline*>;
+using LevelSet = TSetSorted<Level>;
+using CameraSet = TSetUnsorted<const VulkanCamera*>;
+using PipelineSet = TSetUnsorted<VulkanPipeline*>;
 
 
 ///                                                                           
@@ -60,6 +60,10 @@ protected:
    TFactory<VulkanCamera> mCameras;
    // List of rendererables                                             
    TFactory<VulkanRenderable> mRenderables;
+   // LOCAL (not upstream): every renderable of this layer, in creation  
+   // order. Iterating the factory's THive (blocks of 32) skipped the     
+   // renderables past the first block - they were created, but never drawn
+   std::vector<VulkanRenderable const*> mAllRenderables;
    // List of lights                                                    
    TFactory<VulkanLight> mLights;
    // A cache of relevant pipelines                                     
@@ -133,7 +137,7 @@ private:
 
    size_t CompileLevelBatched(Mat4 const&, Mat4 const&, Level, PipelineSet&);
    size_t CompileLevelHierarchical(Mat4 const&, Mat4 const&, Level, PipelineSet&);
-   size_t CompileThing(Thing const*, LOD&, PipelineSet&);
+   size_t CompileThing(Things::Thing const*, LOD&, PipelineSet&);
    auto   CompileInstance(VulkanRenderable const*, Things::Instance const*, LOD&) -> VulkanPipeline*;
    size_t CompileLevels();
 

@@ -6,6 +6,8 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later                                 
 ///                                                                           
 #include "Vulkan.hpp"
+#include "LocalRunIn.hpp"
+#include "LocalFindContent.hpp"
 
 
 /// Descriptor constructor                                                    
@@ -15,10 +17,14 @@ VulkanPipeline::VulkanPipeline(VulkanRenderer const* producer, Neat const& descr
    : Downcastable {this}
    , ProducedFrom {producer, descriptor} {
    VERBOSE_VULKAN("Initializing graphics pipeline from: ", descriptor);
-   mSubscribers.New();
-   mGeometries.New();
+   mSubscribers.InsertDefault();
+   mGeometries.push_back(nullptr);
 
    bool predefinedMaterial = false;
+   if (auto layer = FindContent<VulkanLayer>(descriptor)) {
+      if (layer->GetStyle() & VulkanLayer::Hierarchical)
+         mDepth = false;
+   }
    descriptor.ForEach(
       [this](VulkanLayer const& layer) {
          // Add layer preferences                                       
@@ -34,10 +40,18 @@ VulkanPipeline::VulkanPipeline(VulkanRenderer const* producer, Neat const& descr
       }
    );
 
-   if (not predefinedMaterial) {
-      // We must generate the material ourselves                        
+   // LOCAL (not upstream): meshes go through the built-in 2D shaders,
+   // because the Materials generator can't produce them on wip yet
+   const auto builtinMesh = predefinedMaterial
+      ? nullptr : FindContent<Things::Mesh>(descriptor);
+   if (builtinMesh)
+      UseBuiltin2D(*builtinMesh, FindContent<Things::Image>(descriptor));
+   else if (not predefinedMaterial) {
+      // We must generate the material ourselves
       Recipe material;
-      descriptor.ForEach(
+      if (auto image = FindContent<Things::Image>(descriptor))
+         material = FromImage(*image);
+      else descriptor.ForEach(
          [&](Things::File const& file) {
             // Create from file                                         
             material = FromFile(file);
@@ -46,7 +60,7 @@ VulkanPipeline::VulkanPipeline(VulkanRenderer const* producer, Neat const& descr
          [&](Text const& text) {
             // Create from any text, including filenames and code       
             const auto file = GetRuntime()->GetFile(text);
-            material = file ? FromFile(*file) : FromCode(text);
+            material = file ? FromFile(**file) : FromCode(text);
             return Loop::Break;
          },
          [&](Things::Mesh const& mesh) {
@@ -66,10 +80,12 @@ VulkanPipeline::VulkanPipeline(VulkanRenderer const* producer, Neat const& descr
 
       // Create the pixel shader output according to the rendering pass 
       // attachment format requirements                                 
-      for (auto const& attachment : mProducer->mPassAttachments) {
+      for (auto const& attachment : Mut(mProducer)->mPassAttachments) {
          switch (attachment.format) {
          case VK_FORMAT_B8G8R8A8_UNORM:
-            material << Tags::Output {
+            // LOCAL (not upstream): a single tag argument is "ambiguous"
+            // (asserts) - nest it explicitly
+            material << Tags::Output {Langulus::Piecewise,
                Tags::Color {Rate::Pixel, MetaOf<RGBA>()}
             };
             break;
@@ -85,7 +101,7 @@ VulkanPipeline::VulkanPipeline(VulkanRenderer const* producer, Neat const& descr
       // Now create generator, and the pipeline from it                 
       VERBOSE_VULKAN("Pipeline material will be generated from: ", material);
       Verbs::Create creator {Abandon(material)};
-      producer->RunIn(creator)->ForEach(
+      Mut(producer)->RunIn(creator)->ForEach(
          [this](Things::Material const& generator) {
             GenerateShaders(generator);
          }
@@ -93,7 +109,7 @@ VulkanPipeline::VulkanPipeline(VulkanRenderer const* producer, Neat const& descr
    }
 
    // Proceed with initializing the pipeline                            
-   const auto device = mProducer->mDevice;
+   const auto device = Mut(mProducer)->mDevice;
 
    // Copy the viewport state                                           
    VkViewport viewport {};
@@ -129,7 +145,8 @@ VulkanPipeline::VulkanPipeline(VulkanRenderer const* producer, Neat const& descr
       }
    }
    //rasterizer.polygonMode = VK_POLYGON_MODE_LINE; //for debuggery
-   rasterizer.cullMode = VK_CULL_MODE_BACK_BIT;
+   // LOCAL (not upstream): 2D sprites may be mirrored - don't cull them
+   rasterizer.cullMode = mBuiltin2D ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
    rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
 
    // These are relevant if polygonMode is VK_POLYGON_MODE_LINE         
@@ -173,6 +190,11 @@ VulkanPipeline::VulkanPipeline(VulkanRenderer const* producer, Neat const& descr
 
    if (mSamplersUBOLayout)
       relevantLayouts.push_back(mSamplersUBOLayout);
+   else if (mBuiltinTexture) {
+      // LOCAL (not upstream): the built-in textured variant
+      CreateBuiltinSamplerSet();
+      relevantLayouts.push_back(mBuiltinSamplerLayout);
+   }
 
    VkPipelineLayoutCreateInfo pipelineLayoutInfo {};
    pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -204,7 +226,13 @@ VulkanPipeline::VulkanPipeline(VulkanRenderer const* producer, Neat const& descr
    // By default empty input and assembly states are used               
    mInput = {};
    mInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-   if (mStages[ShaderStage::Vertex])
+   if (mBuiltin2D) {
+      mInput.vertexBindingDescriptionCount = static_cast<uint32_t>(mBuiltinBindings.size());
+      mInput.pVertexBindingDescriptions = mBuiltinBindings.data();
+      mInput.vertexAttributeDescriptionCount = static_cast<uint32_t>(mBuiltinAttributes.size());
+      mInput.pVertexAttributeDescriptions = mBuiltinAttributes.data();
+   }
+   else if (mStages[ShaderStage::Vertex])
       mInput = mStages[ShaderStage::Vertex]->CreateVertexInputState();
 
    // Input assembly                                                    
@@ -215,8 +243,11 @@ VulkanPipeline::VulkanPipeline(VulkanRenderer const* producer, Neat const& descr
 
    // Create the pipeline                                               
    TMany<Shader> stages;
-   for (auto shader : mStages)
-      stages << shader->Compile();
+   for (auto shader : mStages) {
+      // LOCAL (not upstream): unused stages are empty Refs              
+      if (shader)
+         stages << shader->Compile();
+   }
 
    VkGraphicsPipelineCreateInfo pipelineInfo {};
    pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
@@ -231,7 +262,7 @@ VulkanPipeline::VulkanPipeline(VulkanRenderer const* producer, Neat const& descr
    pipelineInfo.pInputAssemblyState = &mAssembly;
    pipelineInfo.pTessellationState = nullptr;
    pipelineInfo.layout = mPipeLayout;
-   pipelineInfo.renderPass = mProducer->mPass;
+   pipelineInfo.renderPass = Mut(mProducer)->mPass;
    pipelineInfo.basePipelineHandle = VK_NULL_HANDLE;
    pipelineInfo.pDynamicState = &dynamicState;
 
@@ -252,7 +283,7 @@ VulkanPipeline::~VulkanPipeline() {
    mSamplerUBO.Reset();
 
    // Destroy uniform buffer object pool                                
-   const auto device = mProducer->mDevice;
+   const auto device = Mut(mProducer)->mDevice;
    if (mUBOPool) {
       vkDestroyDescriptorPool(device, mUBOPool, nullptr);
       mUBOPool.Reset();
@@ -283,11 +314,15 @@ VulkanPipeline::~VulkanPipeline() {
       vkDestroyDescriptorSetLayout(device, mSamplersUBOLayout, nullptr);
       mSamplersUBOLayout.Reset();
    }
+   if (mBuiltinSamplerLayout) {
+      vkDestroyDescriptorSetLayout(device, mBuiltinSamplerLayout, nullptr);
+      mBuiltinSamplerLayout.Reset();
+   }
 }
 
 /// Create a pipeline from a file                                             
 ///   @param file the file interface                                          
-Construct VulkanPipeline::FromFile(Things::File const& file) {
+Recipe VulkanPipeline::FromFile(Things::File const& file) {
    try {
       // Check if file is a text file, and attempt using it             
       return FromCode(file.ReadAs<Text>());
@@ -300,10 +335,10 @@ Construct VulkanPipeline::FromFile(Things::File const& file) {
 /// Create a pipeline capable of rendering a mesh                             
 ///   @attention geometry will be generated, in order to access data types    
 ///   @param mesh the mesh content generator                                  
-Construct VulkanPipeline::FromMesh(Things::Mesh const& mesh) {
+Recipe VulkanPipeline::FromMesh(Things::Mesh const& mesh) {
    // We use the geometry's properties to define a material             
    // generator, which we later use to initialize this pipeline         
-   auto request = Construct::From<Things::Material>(
+   auto request = Recipe::Of(MetaDataOf<Things::Material>(), 
       Tags::Topology {mesh.GetTopology()}
    );
 
@@ -363,17 +398,17 @@ Construct VulkanPipeline::FromMesh(Things::Mesh const& mesh) {
 /// Create a pipeline capable of rendering an image                           
 ///   @attention image will be generated, in order to access data types       
 ///   @param image the image content generator                                
-Construct VulkanPipeline::FromImage(Things::Image const& image) {
+Recipe VulkanPipeline::FromImage(Things::Image const& image) {
    // We use the image's properties to define a material                
    // generator, which we later use to initialize this pipeline         
-   auto request = Construct::From<Things::Material>(
-      Tags::Topology {MetaOf<A::TriangleStrip>()}
+   auto request = Recipe::Of(MetaDataOf<Things::Material>(), 
+      Tags::Topology {MetaOf<Math::TriangleStrip>()}
    );
 
    const auto colors = image.GetData<Tags::Color>();
    if (colors) {
       // Create pixel shader texture input with the image view          
-      request << Tags::Input {
+      request << Tags::Input {Langulus::Piecewise,
          Tags::Image {Rate::Pixel, image.GetView()}
       };
    }
@@ -383,18 +418,173 @@ Construct VulkanPipeline::FromImage(Things::Image const& image) {
 
 /// Initialize the pipeline from any code                                     
 ///   @param code the shader code                                             
-Construct VulkanPipeline::FromCode(Text const& code) {
+Recipe VulkanPipeline::FromCode(Text const& code) {
    // We use the code to define a material generator, which we later    
    // use to initialize this pipeline                                   
-   auto request = Construct::From<Things::Material>(
-      Tags::Topology {MetaOf<A::TriangleStrip>()},
+   auto request = Recipe::Of(MetaDataOf<Things::Material>(), 
+      Tags::Topology {MetaOf<Math::TriangleStrip>()},
       code
    );
 
    return request;
 }
 
-/// Use material generator to generate all shader stages as GLSL              
+/// LOCAL (not upstream): built-in 2D shaders, used instead of the
+/// Mod-Assets-Materials generator, whose node graph is unfinished on wip.
+/// Draws a mesh with the instance transform in screen space (pixels, see
+/// ScreenSpaceProjection in VulkanLayer.cpp) and a flat instance color.
+/// Uniforms: set 1 binding 0 = Rate::Camera {Projection},
+///           set 1 binding 3 = Rate::Instance {Transform, Color}.
+/// Vertex input: binding 0 = positions (VulkanGeometry uploads them first).
+///   @param mesh the mesh to draw
+void VulkanPipeline::UseBuiltin2D(Things::Mesh const& mesh, Things::Image const* image) {
+   mBuiltin2D = true;
+   mPrimitive = AsVkPrimitive(mesh.GetTopology());
+
+   // Vertex positions - only 2D or 3D float vectors are supported
+   const auto positions = mesh.GetData<Tags::Place>();
+   LglsAssert(positions, "Built-in 2D pipeline requires vertex positions");
+   // Text from a literal doesn't own its memory - keep the GLSL static
+   #define BUILTIN2D_VERTEX(INTYPE, TOVEC4) \
+      "#version 450\n" \
+      "layout(set = 1, binding = 0) uniform CameraUBO { mat4 projection; } camera;\n" \
+      "layout(set = 1, binding = 3) uniform InstanceUBO { mat4 transform; vec4 color; } instance;\n" \
+      "layout(location = 0) in " INTYPE " inPosition;\n" \
+      "layout(location = 0) out vec4 outColor;\n" \
+      "layout(location = 1) out vec2 outUV;\n" \
+      "void main() {\n" \
+      "   gl_Position = camera.projection * instance.transform * " TOVEC4 ";\n" \
+      "   outColor = instance.color;\n" \
+      "   outUV = inPosition.xy + 0.5;\n" \
+      "}\n"
+   static constexpr char Vertex2[] = BUILTIN2D_VERTEX("vec2", "vec4(inPosition, 0.0, 1.0)");
+   static constexpr char Vertex3[] = BUILTIN2D_VERTEX("vec3", "vec4(inPosition, 1.0)");
+   #undef BUILTIN2D_VERTEX
+
+   static constexpr char Pixel[] =
+      "#version 450\n"
+      "layout(location = 0) in vec4 inColor;\n"
+      "layout(location = 1) in vec2 inUV;\n"
+      "layout(location = 0) out vec4 outColor;\n"
+      "void main() {\n"
+      "   outColor = inColor;\n"
+      "}\n";
+
+   static constexpr char PixelTextured[] =
+      "#version 450\n"
+      "layout(set = 2, binding = 0) uniform sampler2D tex;\n"
+      "layout(location = 0) in vec4 inColor;\n"
+      "layout(location = 1) in vec2 inUV;\n"
+      "layout(location = 0) out vec4 outColor;\n"
+      "void main() {\n"
+      "   outColor = texture(tex, inUV) * inColor;\n"
+      "}\n";
+
+   VkFormat format {};
+   const char* vertexCode {};
+   if (positions->CastsTo<Vec2f>()) {
+      format = VK_FORMAT_R32G32_SFLOAT;
+      vertexCode = Vertex2;
+   }
+   else if (positions->CastsTo<Vec3f>()) {
+      format = VK_FORMAT_R32G32B32_SFLOAT;
+      vertexCode = Vertex3;
+   }
+   else LglsError("Built-in 2D pipeline: unsupported position type");
+
+   VertexBinding binding {};
+   binding.binding = 0;
+   binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+   binding.stride = static_cast<uint32_t>(positions->GetStride());
+   mBuiltinBindings.push_back(binding);
+
+   VertexAttribute attribute {};
+   attribute.binding = 0;
+   attribute.location = 0;
+   attribute.format = format;
+   mBuiltinAttributes.push_back(attribute);
+
+   // Uniforms, consumed by CreateUniformBuffers
+   auto uniform = [](TMeta tag, DMeta type) {
+      Tag t;
+      t.SetTag(tag);
+      t.SetType(type);
+      return t;
+   };
+
+   mUniforms.Clear();
+   for (Offset i = 0; i < RRate::InputCount; ++i)
+      mUniforms << TMany<Tag> {};
+   mUniforms[Rate::Camera.GetInputIndex()] << uniform(
+      MetaTagOf<Tags::Projection>(), MetaDataOf<Mat4>());
+   mUniforms[Rate::Instance.GetInputIndex()] << uniform(
+      MetaTagOf<Tags::Transform>(), MetaDataOf<Mat4>());
+   mUniforms[Rate::Instance.GetInputIndex()] << uniform(
+      MetaTagOf<Tags::Color>(), MetaDataOf<Vec4f>());
+
+   auto makeShader = [&](ShaderStage::Enum stage, const char* code) {
+      Verbs::Create creator {
+         Recipe::Of(MetaDataOf<VulkanShader>(), stage, Text {code})
+      };
+      Mut(mProducer)->Create(creator);
+      auto vkshader = creator->template As<const VulkanShader*>();
+      const_cast<VulkanShader*>(vkshader)->SetStage(stage);
+      LglsAssert(vkshader->GetCode(), "Built-in shader code didn't arrive");
+      mStages[stage] = vkshader;
+   };
+
+   makeShader(ShaderStage::Vertex, vertexCode);
+
+   if (image) {
+      // Upload the texture (the renderer's factory reuses it)
+      Verbs::Create creator {Recipe::Of(MetaDataOf<VulkanTexture>(), image)};
+      Mut(mProducer)->Create(creator);
+      mBuiltinTexture = creator->template As<const VulkanTexture*>();
+      makeShader(ShaderStage::Pixel, PixelTextured);
+   }
+   else makeShader(ShaderStage::Pixel, Pixel);
+}
+
+/// LOCAL (not upstream): the built-in textured pipeline's sampler set -
+/// a single combined image sampler at set 2, binding 0, written once
+void VulkanPipeline::CreateBuiltinSamplerSet() {
+   Bindings bindings;
+   VkDescriptorSetLayoutBinding binding {};
+   binding.binding = 0;
+   binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+   binding.descriptorCount = 1;
+   binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+   bindings << binding;
+   CreateDescriptorLayoutAndSet(bindings,
+      &mBuiltinSamplerLayout.Get(), &mBuiltinSamplerSet.Get());
+
+   VkDescriptorImageInfo info {};
+   info.sampler = mBuiltinTexture->GetSampler();
+   info.imageView = mBuiltinTexture->GetImageView();
+   info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+   VkWriteDescriptorSet write {};
+   write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+   write.dstSet = mBuiltinSamplerSet;
+   write.dstBinding = 0;
+   write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+   write.descriptorCount = 1;
+   write.pImageInfo = &info;
+   vkUpdateDescriptorSets(Mut(mProducer)->mDevice, 1, &write, 0, nullptr);
+}
+
+/// LOCAL (not upstream): bind the built-in texture, if any
+void VulkanPipeline::BindBuiltinSamplerSet() const {
+   if (not mBuiltinSamplerSet)
+      return;
+   vkCmdBindDescriptorSets(
+      Mut(mProducer)->GetRenderCB(),
+      VK_PIPELINE_BIND_POINT_GRAPHICS,
+      mPipeLayout, 2, 1, &mBuiltinSamplerSet.Get(), 0, nullptr
+   );
+}
+
+/// Use material generator to generate all shader stages as GLSL
 ///   @param material the content to use                                      
 void VulkanPipeline::GenerateShaders(Things::Material const& material) {
    const auto shaders = material.GetDataList<Tags::Shader>();
@@ -402,8 +592,8 @@ void VulkanPipeline::GenerateShaders(Things::Material const& material) {
 
    for (auto stage : *shaders) {
       // Create a vulkan shader for each material-provided shader       
-      Verbs::Create creator {Construct::From<VulkanShader>(stage)};
-      mProducer->Create(creator);
+      Verbs::Create creator {Recipe::Of(MetaDataOf<VulkanShader>(), stage)};
+      Mut(mProducer)->Create(creator);
       auto vkshader = creator->template As<const VulkanShader*>();
       mStages[vkshader->GetStage()] = vkshader;
    }
@@ -416,7 +606,7 @@ void VulkanPipeline::GenerateShaders(Things::Material const& material) {
 void VulkanPipeline::CreateDescriptorLayoutAndSet(
    Bindings const& bindings, UBOLayout* layout, VkDescriptorSet* set
 ) {
-   const auto device = mProducer->mDevice;
+   const auto device = Mut(mProducer)->mDevice;
 
    // Combine all bindings in a single layout                           
    VkDescriptorSetLayoutCreateInfo layoutInfo {};
@@ -445,13 +635,13 @@ void VulkanPipeline::CreateNewSamplerSet() {
 
    // If last two samplers match, there is not need to create new one   
    // Just reuse the last one                                           
-   if (mSamplerUBO.GetCount() > 1 and mSamplerUBO[Index::Last] == mSamplerUBO[Index::At(-2)])
+   if (mSamplerUBO.GetCount() > 1 and mSamplerUBO[mSamplerUBO.GetCount() - 1] == mSamplerUBO[mSamplerUBO.GetCount() - 2])
       return;
 
    // Copy the previous sampler set                                     
    // This will copy the samplers layout                                
-   mSamplerUBO << mSamplerUBO.Last();
-   auto& ubo = mSamplerUBO.Last();
+   mSamplerUBO << mSamplerUBO[Index::Last];
+   auto& ubo = mSamplerUBO[Index::Last];
    ubo.mSamplersUBOSet.Reset();
 
    // Create a new descriptor set                                       
@@ -461,14 +651,14 @@ void VulkanPipeline::CreateNewSamplerSet() {
    allocInfo.descriptorSetCount = 1;
    allocInfo.pSetLayouts = &mSamplersUBOLayout.Get();
 
-   if (vkAllocateDescriptorSets(mProducer->mDevice, &allocInfo, &ubo.mSamplersUBOSet.Get())) {
+   if (vkAllocateDescriptorSets(Mut(mProducer)->mDevice, &allocInfo, &ubo.mSamplersUBOSet.Get())) {
       LglsError(
          "vkAllocateDescriptorSets failed - either reserve more "
          "items in descriptor pool, or make more pools on demand"
       );
    }
 
-   mSubscribers.Last().samplerSet =
+   mSubscribers[Index::Last].samplerSet =
       static_cast<uint32_t>(mSamplerUBO.GetCount() - 1);
 }
 
@@ -476,19 +666,20 @@ void VulkanPipeline::CreateNewSamplerSet() {
 void VulkanPipeline::CreateNewGeometrySet() {
    // If last two geometries match, there is not need to create new one 
    // Just reuse the last one                                           
-   if (mGeometries.GetCount() > 1 and mGeometries[Index::Last] == mGeometries[Index::At(-2)])
+   if (mGeometries.size() > 1 and mGeometries[mGeometries.size() - 1] == mGeometries[mGeometries.size() - 2])
       return;
 
    // For now, only cached geometry is kept, no real set of             
    // properties is required per geometry                               
-   mGeometries << nullptr;
-   mSubscribers.Last().geometrySet =
-      static_cast<uint32_t>(mGeometries.GetCount() - 1);
+   // LOCAL (not upstream): plain vector - see VulkanPipeline.hpp        
+   mGeometries.push_back(nullptr);
+   mSubscribers[Index::Last].geometrySet =
+      static_cast<uint32_t>(mGeometries.size() - 1);
 }
 
 /// Create uniform buffers                                                    
 void VulkanPipeline::CreateUniformBuffers() {
-   const auto device = mProducer->mDevice;
+   const auto device = Mut(mProducer)->mDevice;
    LglsAssert(mUniforms, "No uniforms/inputs provided by generator");
 
    // Create descriptor pools                                           
@@ -524,7 +715,7 @@ void VulkanPipeline::CreateUniformBuffers() {
          for (auto const& tag : mUniforms[index]) {
             if (tag.template IsTag<Tags::Image>())
                continue;
-            ubo.mUniforms.Emplace(IndexBack, 0, tag);
+            ubo.mUniforms << Uniform {0, tag};
          }
 
          if (!ubo.mUniforms)
@@ -540,14 +731,17 @@ void VulkanPipeline::CreateUniformBuffers() {
          }*/
 
          // Allocate VRAM for the buffer and copy initial values if any 
-         ubo.Create(mProducer);
+         ubo.Create(Mut(mProducer));
 
          // Create the binding for this rate                            
          VkDescriptorSetLayoutBinding binding {};
          binding.binding = decltype(binding.binding) (rate);
          binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
          binding.descriptorCount = 1;
-         binding.stageFlags = ubo.mStages;
+         // LOCAL (not upstream): stage detection above is commented out,
+         // so mStages stays 0 and no stage could read the UBO
+         binding.stageFlags = ubo.mStages ? ubo.mStages
+            : (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
          bindings << binding;
       }
 
@@ -565,7 +759,7 @@ void VulkanPipeline::CreateUniformBuffers() {
          for (auto const& tag : mUniforms[index]) {
             if (tag.template IsTag<Tags::Image>())
                continue;
-            ubo.mUniforms.Emplace(IndexBack, 0, tag);
+            ubo.mUniforms << Uniform {0, tag};
          }
 
          if (not ubo.mUniforms)
@@ -581,14 +775,16 @@ void VulkanPipeline::CreateUniformBuffers() {
          }*/
 
          // Allocate VRAM for the buffer and copy initial values if any 
-         ubo.Create(mProducer);
+         ubo.Create(Mut(mProducer));
 
          // Create the binding for this rate                            
          VkDescriptorSetLayoutBinding binding {};
          binding.binding = decltype(binding.binding) (rate);
          binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
          binding.descriptorCount = 1;
-         binding.stageFlags = ubo.mStages;
+         // LOCAL (not upstream): see the static set above
+         binding.stageFlags = ubo.mStages ? ubo.mStages
+            : (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
          bindings << binding;
          mRelevantDynamicDescriptors << &ubo;
       }
@@ -603,13 +799,13 @@ void VulkanPipeline::CreateUniformBuffers() {
       for (auto const& tag : mUniforms[Rate::Renderable.GetInputIndex()]) {
          if (not tag.template IsTag<Tags::Image>())
             continue;
-         ubo.mUniforms.Emplace(IndexBack, 0, tag);
+         ubo.mUniforms << Uniform {0, tag};
       }
 
       if (ubo.mUniforms) {
          // Set any default samplers if available                       
          Bindings bindings;
-         ubo.Create(mProducer, mUBOPool);
+         ubo.Create(Mut(mProducer), mUBOPool);
 
          for (auto& uniform : ubo.mUniforms) {
             // Find out where the UBO is used                           
@@ -629,7 +825,8 @@ void VulkanPipeline::CreateUniformBuffers() {
             binding.binding = static_cast<uint32_t>(bindings.GetCount());
             binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             binding.descriptorCount = 1;
-            binding.stageFlags = mask;
+            // LOCAL (not upstream): see the static set above
+            binding.stageFlags = mask ? mask : VK_SHADER_STAGE_FRAGMENT_BIT;
             bindings << binding;
          }
 
@@ -638,7 +835,7 @@ void VulkanPipeline::CreateUniformBuffers() {
          CreateDescriptorLayoutAndSet(
             bindings, 
             &mSamplersUBOLayout.Get(), 
-            &mSamplerUBO.Last().mSamplersUBOSet.Get()
+            &mSamplerUBO[Index::Last].mSamplersUBOSet.Get()
          );
       }
    }
@@ -671,7 +868,7 @@ void VulkanPipeline::UpdateUniformBuffers() const {
    if (writes) {
       // Commit all gathered updates to VRAM                            
       vkUpdateDescriptorSets(
-         mProducer->mDevice,
+         Mut(mProducer)->mDevice,
          static_cast<uint32_t>(writes.GetCount()),
          writes.GetRaw(), 0, nullptr
       );
@@ -681,17 +878,17 @@ void VulkanPipeline::UpdateUniformBuffers() const {
 /// Draw all subscribers of a given level (used in batched rendering)         
 ///   @param offset the subscriber to start from                              
 ///   @return the number of rendered subscribers                              
-Count VulkanPipeline::RenderLevel(const Offset& offset) const {
+Count VulkanPipeline::RenderLevel(Offset offset) const {
    // Bind the pipeline                                                 
    vkCmdBindPipeline(
-      mProducer->GetRenderCB(), 
+      Mut(mProducer)->GetRenderCB(), 
       VK_PIPELINE_BIND_POINT_GRAPHICS,
       mPipeline
    );
 
    // Bind static uniform buffer (set 0)                                
    vkCmdBindDescriptorSets(
-      mProducer->GetRenderCB(),
+      Mut(mProducer)->GetRenderCB(),
       VK_PIPELINE_BIND_POINT_GRAPHICS,
       mPipeLayout, 0, 1, &mStaticUBOSet.Get(), 0, nullptr
    );
@@ -699,6 +896,10 @@ Count VulkanPipeline::RenderLevel(const Offset& offset) const {
    // Get the initial state to check for interrupts                     
    auto const& initial = mSubscribers[offset];
    const auto r = GetRelevantDynamicUBOIndexOfRate<Rate::Level>();
+   // LOCAL (not upstream): r is where the Level UBO would be among the  
+   // relevant ones - if it's unused, slot r belongs to a higher rate    
+   // (e.g. Instance), and every second subscriber "changed level"       
+   const auto upTo = r + (mDynamicUBO[Rate::Level.GetDynamicUniformIndex()].IsValid() ? 1 : 0);
 
    // And for each subscriber...                                        
    Offset i = offset;
@@ -706,14 +907,14 @@ Count VulkanPipeline::RenderLevel(const Offset& offset) const {
       auto& sub = mSubscribers[i];
 
       // Abort immediately on lower than level rate change              
-      for (Offset s = 0; s <= r; ++s) {
+      for (Offset s = 0; s < upTo; ++s) {
          if (initial.offsets[s] != sub.offsets[s])
             return i;
       }
 
       // Bind dynamic uniform buffers (set 1)                           
       vkCmdBindDescriptorSets(
-         mProducer->GetRenderCB(),
+         Mut(mProducer)->GetRenderCB(),
          VK_PIPELINE_BIND_POINT_GRAPHICS,
          mPipeLayout, 1, 1, &mDynamicUBOSet.Get(),
          static_cast<uint32_t>(mRelevantDynamicDescriptors.GetCount()),
@@ -727,7 +928,7 @@ Count VulkanPipeline::RenderLevel(const Offset& offset) const {
       // http://kylehalladay.com/blog/tutorial/vulkan/2018/01/28/Textue-Arrays-Vulkan.html
       if (mSamplersUBOLayout) {
          vkCmdBindDescriptorSets(
-            mProducer->GetRenderCB(),
+            Mut(mProducer)->GetRenderCB(),
             VK_PIPELINE_BIND_POINT_GRAPHICS,
             mPipeLayout, 2, 1, 
             &mSamplerUBO[sub.samplerSet].mSamplersUBOSet.Get(),
@@ -735,6 +936,7 @@ Count VulkanPipeline::RenderLevel(const Offset& offset) const {
          );
       }
 
+      BindBuiltinSamplerSet();
       if (mGeometries[sub.geometrySet]) {
          // Vertex/index buffers available, draw them                   
          //TODO bind any geometry-dependent uniforms here               
@@ -745,7 +947,7 @@ Count VulkanPipeline::RenderLevel(const Offset& offset) const {
          // No geometry available, so simulate a triangle draw          
          // Pipelines usually have a streamless vertex shader bound in  
          // such cases, that draws a zoomed in fullscreen triangle      
-         auto cmdbuffer = mProducer->GetRenderCB();
+         auto cmdbuffer = Mut(mProducer)->GetRenderCB();
          vkCmdDraw(cmdbuffer, 3, 1, 0, 0);
       }
    }
@@ -759,21 +961,21 @@ Count VulkanPipeline::RenderLevel(const Offset& offset) const {
 void VulkanPipeline::RenderSubscriber(PipeSubscriber const& sub) const {
    // Bind the pipeline                                                 
    vkCmdBindPipeline(
-      mProducer->GetRenderCB(), 
+      Mut(mProducer)->GetRenderCB(), 
       VK_PIPELINE_BIND_POINT_GRAPHICS, 
       mPipeline
    );
 
    // Bind static uniform buffer (set 0)                                
    vkCmdBindDescriptorSets(
-      mProducer->GetRenderCB(),
+      Mut(mProducer)->GetRenderCB(),
       VK_PIPELINE_BIND_POINT_GRAPHICS,
       mPipeLayout, 0, 1, &mStaticUBOSet.Get(), 0, nullptr
    );
 
    // Bind dynamic uniform buffers (set 1)                              
    vkCmdBindDescriptorSets(
-      mProducer->GetRenderCB(),
+      Mut(mProducer)->GetRenderCB(),
       VK_PIPELINE_BIND_POINT_GRAPHICS,
       mPipeLayout, 1, 1, &mDynamicUBOSet.Get(),
       static_cast<uint32_t>(mRelevantDynamicDescriptors.GetCount()),
@@ -787,7 +989,7 @@ void VulkanPipeline::RenderSubscriber(PipeSubscriber const& sub) const {
    // http://kylehalladay.com/blog/tutorial/vulkan/2018/01/28/Textue-Arrays-Vulkan.html
    if (mSamplersUBOLayout) {
       vkCmdBindDescriptorSets(
-         mProducer->GetRenderCB(),
+         Mut(mProducer)->GetRenderCB(),
          VK_PIPELINE_BIND_POINT_GRAPHICS,
          mPipeLayout, 2, 1, 
          &mSamplerUBO[sub.samplerSet].mSamplersUBOSet.Get(),
@@ -795,6 +997,7 @@ void VulkanPipeline::RenderSubscriber(PipeSubscriber const& sub) const {
       );
    }
 
+   BindBuiltinSamplerSet();
    if (mGeometries[sub.geometrySet]) {
       // Vertex/index buffers available, draw them                      
       //TODO bind any geometry-dependent uniforms here                  
@@ -805,7 +1008,7 @@ void VulkanPipeline::RenderSubscriber(PipeSubscriber const& sub) const {
       // No geometry available, so simulate a triangle draw             
       // Pipelines usually have a streamless vertex shader bound in     
       // such cases, that draws a zoomed in fullscreen triangle         
-      auto cmdbuffer = mProducer->GetRenderCB();
+      auto cmdbuffer = Mut(mProducer)->GetRenderCB();
       vkCmdDraw(cmdbuffer, 3, 1, 0, 0);
    }
 }
@@ -815,7 +1018,7 @@ void VulkanPipeline::ResetUniforms() {
    if (mSamplerUBO) {
       // Always keep one sampler set in use, free the rest back to pool 
       mSamplerUBO.Clear();
-      mSamplerUBO.New(1);
+      mSamplerUBO.InsertDefault(1);
    }
 
    // Reset dynamic UBO's usage, keep the allocated space and values    
@@ -824,9 +1027,10 @@ void VulkanPipeline::ResetUniforms() {
 
    // Subscribers should be always at least one                         
    mSubscribers.Clear();
-   mSubscribers.New(1);
+   mSubscribers.InsertDefault(1);
 
    // Same applies to geometry sets                                     
-   mGeometries.Clear();
-   mGeometries << nullptr;
+   mGeometries.clear();
+   // LOCAL (not upstream): plain vector - see VulkanPipeline.hpp        
+   mGeometries.push_back(nullptr);
 }

@@ -28,19 +28,24 @@ void UBO::CalculateSizes() {
    // Calculate required UBO buffer sizes for the whole pipeline        
    Offset range = 0;
    for (auto& it : mUniforms) {
-      auto concrete = it.mTrait.GetType()->GetMostConcrete();
+      auto concrete = it.mTrait.GetType().GetMostConcrete();
 
-      LglsAssert(concrete->mIsAbstract, "Abstract uniform tag couldn't be concertized");
-      LglsAssert(concrete->mIsPOD, "Uniform tag is not POD");
+      LglsAssert(not concrete.IsAbstract(), "Abstract uniform tag couldn't be concertized");
+      LglsAssert(concrete.IsPOD(), "Uniform tag is not POD");
 
-      it.mTrait = Trait::FromMeta(it.mTrait.GetTag(), concrete);
+      {
+         Tag concreteTag;
+         concreteTag.SetTag(it.mTrait.GetTag());
+         concreteTag.SetType(concrete);
+         it.mTrait = Move(concreteTag);
+      }
 
       // Info about base alignment in Vulkan Spec                       
       //  15.6.4. Offset and Stride Assignment - Alignment Requirements 
       Offset baseAlignment;
-      if (  it.mTrait.CastsTo<A::Number>(1)
-         or it.mTrait.CastsTo<A::Number>(2)
-         or it.mTrait.CastsTo<A::Number>(4)
+      if (  it.mTrait.CastsTo<Math::Number>(1)
+         or it.mTrait.CastsTo<Math::Number>(2)
+         or it.mTrait.CastsTo<Math::Number>(4)
       ) {
          // 1. A scalar has a base alignment equal to its scalar        
          // alignment. A scalar of size N has a scalar alignment of N   
@@ -48,17 +53,16 @@ void UBO::CalculateSizes() {
          // twice its scalar alignment                                  
          baseAlignment = it.mTrait.GetStride();
       }
-      else if (it.mTrait.CastsTo<A::Number>(3)) {
+      else if (it.mTrait.CastsTo<Math::Number>(3)) {
          // A three- or four-component vector has a base alignment      
          // equal to four times its scalar alignment                    
-         auto firstMember = it.mTrait.GetType()->GetMember({}, {}, 0);
-         baseAlignment = 4 * firstMember->GetType()->mSize;
+         baseAlignment = 4 * (it.mTrait.GetStride() / 3);
       }
       else {
          // A structure has a base alignment equal to the largest base  
          // alignment of any of its members. Which coincides with the   
          // alignof() operator in C++11 and later (reflected)           
-         baseAlignment = it.mTrait.GetType()->mAlignment;
+         baseAlignment = static_cast<Offset>(it.mTrait.GetType().GetAlignment());
       }
 
       LglsAssert(baseAlignment, "Bad uniform alignment");
@@ -138,9 +142,9 @@ void DataUBO<true>::Update(uint32_t binding, const VkDescriptorSet& set, BufferU
    if (not IsValid() or not mUsedCount)
       return;
 
-   output.New();
+   output.InsertDefault();
 
-   auto& write = output.Last();
+   auto& write = output[Index::Last];
    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
    write.dstSet = set;
    write.dstBinding = binding;
@@ -159,9 +163,9 @@ void DataUBO<false>::Update(uint32_t binding, const VkDescriptorSet& set, Buffer
    if (not IsValid())
       return;
 
-   output.New();
+   output.InsertDefault();
 
-   auto& write = output.Last();
+   auto& write = output[Index::Last];
    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
    write.dstSet = set;
    write.dstBinding = binding;
@@ -173,7 +177,7 @@ void DataUBO<false>::Update(uint32_t binding, const VkDescriptorSet& set, Buffer
 
 /// Explicit abandon-construction                                             
 ///   @param other - the sampler UBO to abandon                               
-SamplerUBO::SamplerUBO(Abandoned<SamplerUBO>&& other) noexcept
+SamplerUBO::SamplerUBO(Abandon<SamplerUBO>&& other) noexcept
    : mRenderer {other->mRenderer}
    , mPool {other->mPool}
    , mSamplersUBOSet {other->mSamplersUBOSet}
@@ -196,7 +200,7 @@ SamplerUBO::~SamplerUBO() {
 void SamplerUBO::Create(VulkanRenderer* renderer, VkDescriptorPool pool) {
    mRenderer = renderer;
    mPool = pool;
-   mSamplers.New(mUniforms.GetCount());
+   mSamplers.InsertDefault(mUniforms.GetCount());
 
    for (Offset id = 0; id < mUniforms.GetCount(); ++id) {
       auto& it = mUniforms[id];
@@ -214,9 +218,9 @@ void SamplerUBO::Update(BufferUpdates& output) const {
       if (not mSamplers[i].sampler)
          continue;
 
-      output.New();
+      output.InsertDefault();
 
-      auto& write = output.Last();
+      auto& write = output[Index::Last];
       write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       write.dstSet = mSamplersUBOSet;
       write.dstBinding = static_cast<uint32_t>(i);
@@ -230,7 +234,7 @@ void SamplerUBO::Update(BufferUpdates& output) const {
 
 /// Check if two sampler sets are functionally the same                       
 bool SamplerUBO::operator == (const SamplerUBO& rhs) const noexcept {
-   return mSamplers.Compare(rhs.mSamplers) and mUniforms == rhs.mUniforms;
+   return mSamplers == rhs.mSamplers and mUniforms == rhs.mUniforms;
 }
 
 /// Set a sampler                                                             

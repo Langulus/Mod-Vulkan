@@ -28,7 +28,7 @@ private:
    // Shader stage                                                      
    ShaderStage::Enum mStage = ShaderStage::Pixel;
    // Uniform/input bindings for each shader stage                      
-   TMany<Trait> mInputs[RRate::StagesCount];
+   TMany<Tag> mInputs[RRate::StagesCount];
 
 public:
    VulkanShader(VulkanRenderer const*, Neat const&);
@@ -38,8 +38,12 @@ public:
    auto CreateVertexInputState() const noexcept -> VertexInput;
 
    auto Compile() const -> const Shader&;
-   void AddInput(const Trait&);
+   void AddInput(const Tag&);
    auto GetStageFlagBit() const noexcept -> VkShaderStageFlagBits;
    auto GetStage() const noexcept -> ShaderStage::Enum;
    auto GetCode() const noexcept -> Text const&;
+
+   /// LOCAL (not upstream): the stage isn't found in a descriptor built  
+   /// from a plain ShaderStage::Enum, so the built-in 2D path sets it     
+   void SetStage(ShaderStage::Enum stage) noexcept { mStage = stage; }
 };

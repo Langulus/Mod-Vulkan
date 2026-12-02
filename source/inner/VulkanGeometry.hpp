@@ -21,7 +21,7 @@ struct VulkanGeometry : Things::Graphics, ProducedFrom<VulkanRenderer> {
 
 private:
    // Vertex info                                                       
-   MeshView mView;
+   Things::MeshView mView;
    DMeta mTopology;
 
    // The buffers                                                       

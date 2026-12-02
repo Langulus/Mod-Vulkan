@@ -13,6 +13,33 @@
 /// Descriptor constructor                                                    
 ///   @param producer the camera producer                                     
 ///   @param descriptor the camera descriptor                                 
+/// LOCAL (not upstream): sets on wip have no last(); levels are few.
+static Level LastLevel(LevelSet const& set) {
+   Level last {};
+   for (auto const& level : set)
+      last = level;
+   return last;
+}
+
+/// LOCAL (not upstream): projection for the camera-less fallback. Without a
+/// camera wip used identity matrices, so the frustum was the [-1,1] clip cube
+/// and anything placed in pixels (like the test scenes) was culled. Map window
+/// pixels instead: (0,0) top-left, x right, y down (Vulkan NDC is y-down),
+/// z in [-1000, 1000] -> depth [0, 1].
+static Mat4 ScreenSpaceProjection(Scale2 const& size) {
+   const Real w = size[0] > 1 ? Real(size[0]) : Real {1};
+   const Real h = size[1] > 1 ? Real(size[1]) : Real {1};
+   auto m = Mat4::Null();
+   m.mArray[ 0] = Real {2} / w;
+   m.mArray[ 5] = Real {2} / h;
+   m.mArray[10] = Real {1} / Real {2000};
+   m.mArray[12] = Real {-1};
+   m.mArray[13] = Real {-1};
+   m.mArray[14] = Real {0.5};
+   m.mArray[15] = Real {1};
+   return m;
+}
+
 VulkanLayer::VulkanLayer(VulkanRenderer const* producer, Neat const& descriptor)
    : Downcastable {this} 
    , ProducedFrom {producer, descriptor} {
@@ -35,7 +62,7 @@ void VulkanLayer::Detach() {
    mRenderables.Reset();
    mLights.Reset();
 
-   ProducedFrom<VulkanRenderer>::Detach();
+   ProducedFrom<VulkanRenderer>::Teardown();
 }
 
 /// Create/destroy renderables, cameras, lights                               
@@ -52,7 +79,12 @@ void VulkanLayer::Create(Verb& verb) {
 bool VulkanLayer::Generate(PipelineSet& pipelines) {
    CompileCameras();
    CompileLevels();
-   return 0 != pipelines.InsertBlock(mRelevantPipelines);
+   bool added = false;
+   for (auto pipeline : mRelevantPipelines) {
+      pipelines <<= Mut(*pipeline);
+      added = true;
+   }
+   return added;
 }
 
 /// Compile the camera transformations                                        
@@ -106,6 +138,19 @@ VulkanPipeline* VulkanLayer::CompileInstance(
    // Push uniforms                                                     
    pipeline->template
       SetUniform<Rate::Instance, Tags::Transform>(lod.mModel);
+
+   // LOCAL (not upstream): the built-in 2D shaders draw with the       
+   // instance color (normalized), white if there's no instance         
+   Vec4f color {1, 1, 1, 1};
+   if (instance) {
+      const auto c = instance->GetColor();
+      color = Vec4f {
+         static_cast<float>(c.r) / 255.f, static_cast<float>(c.g) / 255.f,
+         static_cast<float>(c.b) / 255.f, static_cast<float>(c.a) / 255.f
+      };
+   }
+   pipeline->template
+      SetUniform<Rate::Instance, Tags::Color>(color);
    return pipeline;
 }
 
@@ -115,49 +160,56 @@ VulkanPipeline* VulkanLayer::CompileInstance(
 ///   @param lod the lod state to use                                         
 ///   @param pipesPerCamera [out] pipelines used by the hierarchy             
 ///   @return 1 if something from the hierarchy was rendered                  
-Count VulkanLayer::CompileThing(Thing const* thing, LOD& lod, PipelineSet& pipesPerCamera) {
+Count VulkanLayer::CompileThing(Things::Thing const* thing, LOD& lod, PipelineSet& pipesPerCamera) {
    // Iterate all renderables of the entity, which are part of this     
    // layer - disregard all others                                      
-   auto relevantRenderables = thing->GatherUnits<VulkanRenderable, Seek::Here>();
+   // LOCAL (not upstream): GatherParts<T>() converts Part* to T* through a
+   // pointer morphism that is a TODO on wip (asserts), so gather by type and
+   // cast each part.
+   TMany<const VulkanRenderable*> relevantRenderables;
+   for (auto part : thing->GatherParts<Seek::Here>(MetaDataOf<VulkanRenderable>())) {
+      if (auto renderable = dynamic_cast<const VulkanRenderable*>(*part))
+         relevantRenderables << renderable;
+   }
 
    // Compile the instances associated with these renderables           
    Count renderedInstances = 0;
    for (auto renderable : relevantRenderables) {
       if (not renderable->mInstances) {
          // Imagine a default instance                                  
-         auto pipeline = CompileInstance(renderable, nullptr, lod);
+         auto pipeline = CompileInstance(*renderable, nullptr, lod);
          if (pipeline) {
             const auto sub = pipeline->PushUniforms<Rate::Instance, false>();
             pipeline->PushUniforms<Rate::Renderable, false>();
-            pipesPerCamera << pipeline;
-            mRelevantPipelines << pipeline;
+            pipesPerCamera <<= pipeline;
+            mRelevantPipelines <<= pipeline;
 
-            auto& s = mSubscribers.Last();
+            auto& s = mSubscribers[Index::Last];
             s.pipeline = pipeline;
             s.sub = sub;
-            mSubscribers.New();
+            mSubscribers.InsertDefault();
 
-            ++mSubscriberCountPerLevel.Last();
-            ++mSubscriberCountPerCamera.Last();
+            ++mSubscriberCountPerLevel[Index::Last];
+            ++mSubscriberCountPerCamera[Index::Last];
             ++renderedInstances;
          }
       }
       else for (auto instance : renderable->mInstances) {
          // Compile each available instance                             
-         auto pipeline = CompileInstance(renderable, instance, lod);
+         auto pipeline = CompileInstance(*renderable, instance, lod);
          if (pipeline) {
             const auto sub = pipeline->PushUniforms<Rate::Instance, false>();
             pipeline->PushUniforms<Rate::Renderable, false>();
-            pipesPerCamera << pipeline;
-            mRelevantPipelines << pipeline;
+            pipesPerCamera <<= pipeline;
+            mRelevantPipelines <<= pipeline;
 
-            auto& s = mSubscribers.Last();
+            auto& s = mSubscribers[Index::Last];
             s.pipeline = pipeline;
             s.sub = sub;
-            mSubscribers.New();
+            mSubscribers.InsertDefault();
 
-            ++mSubscriberCountPerLevel.Last();
-            ++mSubscriberCountPerCamera.Last();
+            ++mSubscriberCountPerLevel[Index::Last];
+            ++mSubscriberCountPerCamera[Index::Last];
             ++renderedInstances;
          }
       }
@@ -180,7 +232,7 @@ Count VulkanLayer::CompileLevelHierarchical(
    Mat4 const& view, Mat4 const& projection, 
    Level level, PipelineSet& pipesPerCamera
 ) {
-   // Construct view and frustum for culling                            
+   // Recipe view and frustum for culling                            
    LOD lod {level, view, projection};
 
    // Nest-iterate all children of the layer owner                      
@@ -191,17 +243,17 @@ Count VulkanLayer::CompileLevelHierarchical(
    if (renderedEntities) {
       for (auto pipeline : pipesPerCamera) {
          // Push PerLevel uniforms                                      
-         pipeline->SetUniform<Rate::Level, Tags::View>(lod.mView);
-         pipeline->SetUniform<Rate::Level, Tags::Projection>(projection);
-         pipeline->SetUniform<Rate::Level, Tags::Level>(level);
-         pipeline->PushUniforms<Rate::Level, false>();
+         Mut(*pipeline)->SetUniform<Rate::Level, Tags::View>(lod.mView);
+         Mut(*pipeline)->SetUniform<Rate::Level, Tags::Projection>(projection);
+         Mut(*pipeline)->SetUniform<Rate::Level, Tags::Level>(level);
+         Mut(*pipeline)->PushUniforms<Rate::Level, false>();
       }
 
-      mSubscriberCountPerLevel.New();
+      mSubscriberCountPerLevel.InsertDefault();
 
       // Store the negative level in the set, so they're always in      
       // a descending order                                             
-      mRelevantLevels << -level;
+      mRelevantLevels <<= -level;
    }
 
    return renderedEntities;
@@ -217,19 +269,21 @@ Count VulkanLayer::CompileLevelBatched(
    Mat4 const& view, Mat4 const& projection, 
    Level level, PipelineSet& pipesPerCamera
 ) {
-   // Construct view and frustum   for culling                          
+   // Recipe view and frustum   for culling                          
    LOD lod {level, view, projection};
 
    // Iterate all renderables                                           
    Count renderedInstances = 0;
-   for (auto const& renderable : mRenderables) {
+   // LOCAL (not upstream): not the THive itself, see mAllRenderables
+   for (auto renderablePtr : mAllRenderables) {
+      auto const& renderable = *renderablePtr;
       if (not renderable.mInstances) {
          auto pipeline = CompileInstance(&renderable, nullptr, lod);
          if (pipeline) {
             pipeline->PushUniforms<Rate::Instance>();
             pipeline->PushUniforms<Rate::Renderable>();
-            pipesPerCamera << pipeline;
-            mRelevantPipelines << pipeline;
+            pipesPerCamera <<= pipeline;
+            mRelevantPipelines <<= pipeline;
             ++renderedInstances;
          }
       }
@@ -238,8 +292,8 @@ Count VulkanLayer::CompileLevelBatched(
          if (pipeline) {
             pipeline->PushUniforms<Rate::Instance>();
             pipeline->PushUniforms<Rate::Renderable>();
-            pipesPerCamera << pipeline;
-            mRelevantPipelines << pipeline;
+            pipesPerCamera <<= pipeline;
+            mRelevantPipelines <<= pipeline;
             ++renderedInstances;
          }
       }
@@ -248,14 +302,14 @@ Count VulkanLayer::CompileLevelBatched(
    if (renderedInstances) {
       for (auto pipeline : pipesPerCamera) {
          // Push PerLevel uniforms if required                          
-         pipeline->SetUniform<Rate::Level, Tags::View>(lod.mView);
-         pipeline->SetUniform<Rate::Level, Tags::Projection>(projection);
-         pipeline->SetUniform<Rate::Level, Tags::Level>(level);
-         pipeline->PushUniforms<Rate::Level>();
+         Mut(*pipeline)->SetUniform<Rate::Level, Tags::View>(lod.mView);
+         Mut(*pipeline)->SetUniform<Rate::Level, Tags::Projection>(projection);
+         Mut(*pipeline)->SetUniform<Rate::Level, Tags::Level>(level);
+         Mut(*pipeline)->PushUniforms<Rate::Level>();
 
          // Store the negative level in the set, so they're always in   
          // a descending order                                          
-         mRelevantLevels << -level;
+         mRelevantLevels <<= -level;
       }
 
       return 1;
@@ -273,35 +327,36 @@ Count VulkanLayer::CompileLevels() {
 
    if (mStyle & Style::Hierarchical) {
       mSubscribers.Clear();
-      mSubscribers.New(1);
+      mSubscribers.InsertDefault(1);
       mSubscriberCountPerLevel.Clear();
-      mSubscriberCountPerLevel.New(1);
+      mSubscriberCountPerLevel.InsertDefault(1);
       mSubscriberCountPerCamera.Clear();
-      mSubscriberCountPerCamera.New(1);
+      mSubscriberCountPerCamera.InsertDefault(1);
    }
 
    if (not mCameras) {
       // No camera, so just render default level on the whole screen    
       PipelineSet pipesPerCamera;
+      const auto screen = ScreenSpaceProjection(GetWindow()->GetSize());
       if (mStyle & Style::Hierarchical)
-         CompileLevelHierarchical({}, {}, {}, pipesPerCamera);
+         CompileLevelHierarchical({}, screen, {}, pipesPerCamera);
       else
-         CompileLevelBatched({}, {}, {}, pipesPerCamera);
+         CompileLevelBatched({}, screen, {}, pipesPerCamera);
 
       if (pipesPerCamera) {
          for (auto pipeline : pipesPerCamera) {
             // Push PerCamera uniforms if required                      
-            pipeline->SetUniform<Rate::Camera, Tags::Projection>(Mat4 {});
-            pipeline->SetUniform<Rate::Camera, Tags::FOV>(Radians {});
-            pipeline->SetUniform<Rate::Camera, Tags::Size>(GetWindow()->GetSize());
+            Mut(*pipeline)->SetUniform<Rate::Camera, Tags::Projection>(screen);
+            Mut(*pipeline)->SetUniform<Rate::Camera, Tags::FOV>(Radians {});
+            Mut(*pipeline)->SetUniform<Rate::Camera, Tags::Size>(GetWindow()->GetSize());
             if (mStyle & Style::Hierarchical)
-               pipeline->PushUniforms<Rate::Camera, false>();
+               Mut(*pipeline)->PushUniforms<Rate::Camera, false>();
             else
-               pipeline->PushUniforms<Rate::Camera>();
+               Mut(*pipeline)->PushUniforms<Rate::Camera>();
          }
 
          if (mStyle & Style::Hierarchical)
-            mSubscriberCountPerCamera.New(1);
+            mSubscriberCountPerCamera.InsertDefault(1);
          ++renderedCameras;
       }
    }
@@ -318,7 +373,7 @@ Count VulkanLayer::CompileLevels() {
                CompileLevelBatched(view, camera.mProjection, level, pipesPerCamera);
          }
       }
-      else if (camera.mObservableRange.Inside(Level::Default)) {
+      else if (camera.mObservableRange.Contains(Level::Default)) {
          // Default level style - checks only if camera sees default    
          const auto view = camera.GetViewTransform();
          if (mStyle & Style::Hierarchical)
@@ -331,18 +386,18 @@ Count VulkanLayer::CompileLevels() {
       if (pipesPerCamera) {
          for (auto pipeline : pipesPerCamera) {
             // Push PerCamera uniforms if required                      
-            pipeline->SetUniform<Rate::Camera, Tags::Projection>(camera.mProjection);
-            pipeline->SetUniform<Rate::Camera, Tags::FOV>(camera.mFOV);
-            pipeline->SetUniform<Rate::Camera, Tags::Size>(camera.mResolution);
+            Mut(*pipeline)->SetUniform<Rate::Camera, Tags::Projection>(camera.mProjection);
+            Mut(*pipeline)->SetUniform<Rate::Camera, Tags::FOV>(camera.mFOV);
+            Mut(*pipeline)->SetUniform<Rate::Camera, Tags::Size>(camera.mResolution);
             if (mStyle & Style::Hierarchical)
-               pipeline->PushUniforms<Rate::Camera, false>();
+               Mut(*pipeline)->PushUniforms<Rate::Camera, false>();
             else
-               pipeline->PushUniforms<Rate::Camera>();
+               Mut(*pipeline)->PushUniforms<Rate::Camera>();
          }
 
          if (mStyle & Style::Hierarchical)
-            mSubscriberCountPerCamera.New(1);
-         mRelevantCameras << &camera;
+            mSubscriberCountPerCamera.InsertDefault(1);
+         mRelevantCameras <<= &camera;
          ++renderedCameras;
       }
    }
@@ -370,8 +425,11 @@ void VulkanLayer::RenderBatched(RenderConfig const& config) const {
    if (not mRelevantCameras) {
       // Rendering using a fallback camera                              
       VkViewport viewport {};
-      viewport.width = (*GetProducer()->mResolution)[0];
-      viewport.height = (*GetProducer()->mResolution)[1];
+      // LOCAL (not upstream): maxDepth stayed 0, so every fragment got   
+      // depth 0 and the depth test let whatever was drawn first win      
+      viewport.maxDepth = 1.0f;
+      viewport.width = (*Mut(GetProducer())->mResolution)[0];
+      viewport.height = (*Mut(GetProducer())->mResolution)[1];
 
       VkRect2D scissor {};
       scissor.extent.width = static_cast<uint32_t>(viewport.width);
@@ -388,7 +446,7 @@ void VulkanLayer::RenderBatched(RenderConfig const& config) const {
          for (auto pipeline : mRelevantPipelines)
             done[pipeline] = pipeline->RenderLevel(done[pipeline]);
 
-         if (level != *mRelevantLevels.last()) {
+         if (level != LastLevel(mRelevantLevels)) {
             // Clear depth after rendering this level (if not last)     
             const VkClearRect rect {scissor, 0, 1};
             vkCmdClearAttachments(config.mCommands, 1, &config.mDepthSweep, 1, &rect);
@@ -414,7 +472,7 @@ void VulkanLayer::RenderBatched(RenderConfig const& config) const {
          for (auto pipeline : mRelevantPipelines)
             done[pipeline] = pipeline->RenderLevel(done[pipeline]);
 
-         if (level != *mRelevantLevels.last()) {
+         if (level != LastLevel(mRelevantLevels)) {
             // Clear depth after rendering this level (if not last)     
             const VkClearRect rect {camera->mVulkanScissor, 0, 1};
             vkCmdClearAttachments(config.mCommands, 1, &config.mDepthSweep, 1, &rect);
@@ -437,8 +495,11 @@ void VulkanLayer::RenderHierarchical(RenderConfig const& config) const {
    // Iterate all valid cameras                                         
    if (not mRelevantCameras) {
       VkViewport viewport {};
-      viewport.width  = (*GetProducer()->mResolution)[0];
-      viewport.height = (*GetProducer()->mResolution)[1];
+      // LOCAL (not upstream): maxDepth stayed 0, so every fragment got   
+      // depth 0 and the depth test let whatever was drawn first win      
+      viewport.maxDepth = 1.0f;
+      viewport.width  = (*Mut(GetProducer())->mResolution)[0];
+      viewport.height = (*Mut(GetProducer())->mResolution)[1];
 
       VkRect2D scissor {};
       scissor.extent.width = static_cast<uint32_t>(viewport.width);
@@ -457,7 +518,7 @@ void VulkanLayer::RenderHierarchical(RenderConfig const& config) const {
             subscriber.pipeline->RenderSubscriber(subscriber.sub);
          }
 
-         if (level != *mRelevantLevels.last()) {
+         if (level != LastLevel(mRelevantLevels)) {
             // Clear depth after rendering this level (if not last)     
             const VkClearRect rect {scissor, 0, 1};
             vkCmdClearAttachments(config.mCommands, 1, &config.mDepthSweep, 1, &rect);
@@ -488,7 +549,7 @@ void VulkanLayer::RenderHierarchical(RenderConfig const& config) const {
             subscriber.pipeline->RenderSubscriber(subscriber.sub);
          }
 
-         if (level != *mRelevantLevels.last()) {
+         if (level != LastLevel(mRelevantLevels)) {
             // Clear depth after rendering this level (if not last)     
             const VkClearRect rect {camera->mVulkanScissor, 0, 1};
             vkCmdClearAttachments(config.mCommands, 1, &config.mDepthSweep, 1, &rect);
@@ -512,5 +573,5 @@ VulkanLayer::Style VulkanLayer::GetStyle() const noexcept {
 /// Get the window of a layer                                                 
 ///   @return the window interface                                            
 Things::Window const* VulkanLayer::GetWindow() const noexcept {
-   return mProducer->GetWindow();
+   return Mut(mProducer)->GetWindow();
 }

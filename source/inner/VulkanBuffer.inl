@@ -67,7 +67,7 @@ DMeta VulkanBuffer::GetMeta() const noexcept {
 
 LANGULUS(INLINED)
 const VkBuffer& VulkanBuffer::GetBuffer() const noexcept {
-   return mBuffer;
+   return mBuffer.Get();
 }
 
 /// Wrap a swapchain image in this structure for more consistent code         
@@ -110,7 +110,7 @@ ImageView const& VulkanImage::GetView() const noexcept {
 ///   @return a VkImage                                                       
 LANGULUS(INLINED)
 VkImage VulkanImage::GetImage() const noexcept {
-   return mBuffer;
+   return mBuffer.Get();
 }
 
 /// Get the VkImageCreateInfo                                                 

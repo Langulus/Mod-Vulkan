@@ -23,13 +23,13 @@ protected:
    friend struct VulkanRenderer;
 
    // The vulkan instance                                               
-   Own<VkInstance> mInstance;
+   VkOwn<VkInstance> mInstance;
    // The physical device                                               
-   Own<VkPhysicalDevice> mAdapter;
+   VkOwn<VkPhysicalDevice> mAdapter;
    // The logical device                                                
-   Own<VkDevice> mDevice;
+   VkOwn<VkDevice> mDevice;
    // The computation queue, should work without renderers              
-   Own<VkQueue> mComputer;
+   VkOwn<VkQueue> mComputer;
    // True if hardware has GPU compute                                  
    bool mSupportsComputation {};
    // True if hardware has dedicated transfer queue                     
@@ -52,6 +52,7 @@ public:
 
    bool Update(Time);
    void Create(Verb&);
+   void Teardown() override;
 
    auto RateDevice(VkPhysicalDevice const&) const -> unsigned;
    auto PickAdapter() const -> VkPhysicalDevice;

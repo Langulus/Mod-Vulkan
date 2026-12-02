@@ -14,9 +14,9 @@
 ///                                                                           
 struct Uniform {
    Offset mPosition;
-   Trait mTrait;
+   Tag mTrait;
 
-   Uniform(Offset offset, const Trait& data)
+   Uniform(Offset offset, const Tag& data)
       : mPosition {offset}
       , mTrait {data} {}
 
@@ -41,7 +41,7 @@ struct UBO {
    void CalculateSizes();
    void Reallocate(Count);
    void Destroy();
-   NOD() bool IsValid() const noexcept {
+   [[nodiscard]] bool IsValid() const noexcept {
       return mStride > 0;
    }
 };
@@ -69,7 +69,7 @@ public:
 
    DataUBO(const DataUBO&) = delete;
 
-   NOD() auto GetOffset() const noexcept {
+   [[nodiscard]] auto GetOffset() const noexcept {
       return static_cast<uint32_t>(mUsedCount * mStride);
    }
 
@@ -81,7 +81,7 @@ public:
    ///   @tparam TRAIT - the tag to search for                              
    ///   @tparam DATA - the value to set                                      
    ///   @param value - the value to set                                      
-   template<CT::Trait TRAIT, CT::Data DATA>
+   template<CT::DefineTag TRAIT, class DATA>
    bool Set(const DATA& value) {
       static_assert(CT::Dense<DATA>, "DATA must be dense");
       static_assert(CT::POD<DATA>, "DATA must be POD");
@@ -118,14 +118,14 @@ public:
 struct SamplerUBO {
    VulkanRenderer* mRenderer {};
    VkDescriptorPool mPool;
-   Own<VkDescriptorSet> mSamplersUBOSet;
+   VkOwn<VkDescriptorSet> mSamplersUBOSet;
    TMany<VkDescriptorImageInfo> mSamplers;
    TMany<Uniform> mUniforms;
 
    SamplerUBO() = default;
    SamplerUBO(const SamplerUBO&) noexcept = default;
    SamplerUBO(SamplerUBO&&) noexcept = default;
-   SamplerUBO(Abandoned<SamplerUBO>&&) noexcept;
+   SamplerUBO(Abandon<SamplerUBO>&&) noexcept;
    ~SamplerUBO();
 
    bool operator == (const SamplerUBO&) const noexcept;
