@@ -26,15 +26,17 @@ static Level LastLevel(LevelSet const& set) {
 /// and anything placed in pixels (like the test scenes) was culled. Map window
 /// pixels instead: (0,0) top-left, x right, y down (Vulkan NDC is y-down),
 /// z in [-1000, 1000] -> depth [0, 1].
-static Mat4 ScreenSpaceProjection(Scale2 const& size) {
+static Mat4 ScreenSpaceProjection(Scale2 const& size, Vec2 const& logical) {
    const Real w = size[0] > 1 ? Real(size[0]) : Real {1};
    const Real h = size[1] > 1 ? Real(size[1]) : Real {1};
+   const auto extent = logical[0] > 0 ? logical : Vec2{w, h};
+   const auto scale = std::min(w / extent[0], h / extent[1]);
    auto m = Mat4::Null();
-   m.mArray[ 0] = Real {2} / w;
-   m.mArray[ 5] = Real {2} / h;
+   m.mArray[ 0] = Real {2} * scale / w;
+   m.mArray[ 5] = Real {2} * scale / h;
    m.mArray[10] = Real {1} / Real {2000};
-   m.mArray[12] = Real {-1};
-   m.mArray[13] = Real {-1};
+   m.mArray[12] = -extent[0] * scale / w;
+   m.mArray[13] = -extent[1] * scale / h;
    m.mArray[14] = Real {0.5};
    m.mArray[15] = Real {1};
    return m;
@@ -44,6 +46,16 @@ VulkanLayer::VulkanLayer(VulkanRenderer const* producer, Neat const& descriptor)
    : Downcastable {this} 
    , ProducedFrom {producer, descriptor} {
    VERBOSE_VULKAN("Initializing...");
+   if (auto size = descriptor.GetTag<Tags::Size>()) {
+      LglsAssert(size->GetCount() == 2 and (size->Is<Real>() or size->Is<int>()),
+                 "A logical layer size needs a width and height");
+      for (size_t i = 0; i != 2; ++i) {
+         mLogicalSize[i] = size->Is<int>() ? Real(size->AsAt<int>(i)) : size->AsAt<Real>(i);
+         LglsAssert(std::isfinite(mLogicalSize[i]) and mLogicalSize[i] > 0, "Invalid logical layer size");
+      }
+   }
+   // Avoid the hive's chained-page teardown issue for typical 2D layers.
+   mRenderables.Reserve(96);
    Couple(descriptor);
    VERBOSE_VULKAN("Initialized");
 }
@@ -107,6 +119,8 @@ VulkanPipeline* VulkanLayer::CompileInstance(
    VulkanRenderable const* renderable,
    Things::Instance const* instance, LOD& lod, Things::Thing const* owner, Mat4 const& viewProjection
 ) {
+   for (auto node = owner; node; node = *node->GetOwner())
+      if (node->GetLocalTag(MetaTagOf<Tags::Hidden>())) return nullptr;
    if (not instance) {
       // No instances, so culling based only on default level           
       if (lod.mLevel != Level::Default)
@@ -329,7 +343,7 @@ Count VulkanLayer::CompileLevels() {
    if (not mCameras) {
       // No camera, so just render default level on the whole screen    
       PipelineSet pipesPerCamera;
-      const auto screen = ScreenSpaceProjection(GetWindow()->GetSize());
+      const auto screen = ScreenSpaceProjection(GetWindow()->GetSize(), mLogicalSize);
       if (mStyle & Style::Hierarchical)
          CompileLevelHierarchical({}, screen, {}, pipesPerCamera);
       else

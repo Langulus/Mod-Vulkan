@@ -13,6 +13,8 @@
 #include "inner/VulkanMemory.hpp"
 #include <Langulus/TSet.hpp>
 
+LANGULUS_DEFINE_TAG(Hidden, "Exclude this Thing and its descendants from drawing");
+
 struct LayerSubscriber {
    const VulkanPipeline* pipeline {};
    PipeSubscriber sub {};
@@ -61,6 +63,7 @@ protected:
    TFactory<VulkanCamera> mCameras;
    // List of rendererables                                             
    TFactory<VulkanRenderable> mRenderables;
+   Vec2 mLogicalSize {};
    // LOCAL (not upstream): every renderable of this layer, in creation  
    // order. Iterating the factory's THive (blocks of 32) skipped the     
    // renderables past the first block - they were created, but never drawn

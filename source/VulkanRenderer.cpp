@@ -18,6 +18,9 @@ VulkanRenderer::VulkanRenderer(Vulkan const* producer, Neat const& descriptor)
    , ProducedFrom {producer, descriptor}
    , mSwapchain   {*this} {
    VERBOSE_VULKAN("Initializing...");
+   // Textures and their pipelines can both exceed the default 32-entry hive page.
+   mTextures.Reserve(96);
+   mPipelines.Reserve(96);
 
    // Retrieve relevant tags from the environment                     
    mWindow = SeekPartAux<Things::Window>(descriptor);

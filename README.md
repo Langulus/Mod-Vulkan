@@ -1,6 +1,12 @@
 # Mod-Vulkan
 Langulus plug-in module for rendering using Vulkan
 
+Without a camera, `VulkanLayer(size(width, height))` fits the logical
+coordinate space into the window with centered letterboxing. Omit `size`
+to continue using physical window pixels. A `hidden(1)` tag on a Thing
+excludes it and its descendants from drawing without removing parts or
+changing their transforms. For example, `#overlay ~ hidden(1)` shows it again.
+
 ## Clipping a subtree
 
 Create a `Things::Clip` on an ancestor of the renderables to mask:
