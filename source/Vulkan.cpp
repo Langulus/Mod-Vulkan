@@ -11,7 +11,7 @@
 LANGULUS_DEFINE_MODULE(
    Vulkan, 11, "Vulkan",
    "Vulkan graphics module and GPU computation", "",
-   Vulkan, VulkanRenderer, VulkanLayer, VulkanCamera, VulkanRenderable, VulkanLight
+   Vulkan, VulkanRenderer, VulkanLayer, VulkanCamera, VulkanRenderable, VulkanLight, VulkanClip
 )
 
 #if LANGULUS(DEBUG)

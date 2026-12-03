@@ -17,6 +17,10 @@
 #include <Langulus/Verbs/Interpret.hpp>
 #include <Langulus/Math/Gradient.hpp>
 #include <Langulus/TPin.hpp>
+#include "inner/VulkanClipMask.hpp"
+#if LANGULUS(TESTING)
+   #include "../test/DrawProbe.hpp"
+#endif
 
 
 ///                                                                           
@@ -24,7 +28,11 @@
 ///                                                                           
 /// Binds with a window and renders to it. Manages framebuffers, VRAM         
 /// contents, and layers                                                      
-struct VulkanRenderer : Things::Renderer, ProducedFrom<Vulkan> {
+struct VulkanRenderer : Things::Renderer, ProducedFrom<Vulkan>
+#if LANGULUS(TESTING)
+   , VulkanDrawProbe
+#endif
+{
    using CTTI_Abstract  = No;
    using CTTI_Producer  = Vulkan;
    using CTTI_Bases     = Things::Renderer;
@@ -40,6 +48,7 @@ protected:
    friend struct VulkanCamera;
    friend struct VulkanSwapchain;
    friend struct VulkanLayer;
+   friend struct VulkanRenderable;
 
 protected:
    //                                                                   
@@ -72,6 +81,15 @@ protected:
    // The main rendering pass                                           
    TMany<VkAttachmentDescription> mPassAttachments;
    VkOwn<VkRenderPass> mPass;
+   VulkanClipMask mClipMask;
+   VkFormat mDepthStencilFormat {};
+#if LANGULUS(TESTING)
+   VkQueryPool mCoverageQuery {};
+   bool mMeasureNextDraw {};
+   bool mMeasured {};
+   void MeasureNextDraw() override;
+   bool HadVisibleSamples() const override;
+#endif
 
    // Graphics family                                                   
    uint32_t mGraphicIndex {};

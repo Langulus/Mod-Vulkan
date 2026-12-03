@@ -38,10 +38,10 @@ public:
    VulkanBuffer CreateBuffer(DMeta, VkDeviceSize, VkBufferUsageFlags, VkMemoryPropertyFlags) const;
    void DestroyBuffer(VulkanBuffer&) const;
 
-   VulkanImage CreateImage(ImageView const&, VkImageUsageFlags) const;
+   VulkanImage CreateImage(ImageView const&, VkImageUsageFlags, VkFormat = VK_FORMAT_UNDEFINED) const;
    void DestroyImage(VulkanImage&) const;
 
-   VkImageView CreateImageView(const VkImage&, ImageView const&, VkImageAspectFlags);
+   VkImageView CreateImageView(const VkImage&, ImageView const&, VkImageAspectFlags, VkFormat = VK_FORMAT_UNDEFINED);
    VkImageView CreateImageView(const VulkanImage&, ImageView const&, VkImageAspectFlags);
    VkImageView CreateImageView(const VulkanImage&);
 

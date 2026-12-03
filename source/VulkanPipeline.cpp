@@ -90,6 +90,8 @@ VulkanPipeline::VulkanPipeline(VulkanRenderer const* producer, Neat const& descr
             };
             break;
          case VK_FORMAT_D32_SFLOAT:
+         case VK_FORMAT_D32_SFLOAT_S8_UINT:
+         case VK_FORMAT_D24_UNORM_S8_UINT:
          case VK_FORMAT_D16_UNORM:
             // Skip depth                                               
             break;
@@ -207,12 +209,13 @@ VulkanPipeline::VulkanPipeline(VulkanRenderer const* producer, Neat const& descr
    // Allow viewport to be dynamically set                              
    const VkDynamicState dynamicStates[] {
       VK_DYNAMIC_STATE_VIEWPORT,
-      VK_DYNAMIC_STATE_SCISSOR
+      VK_DYNAMIC_STATE_SCISSOR,
+      VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK
    };
 
    VkPipelineDynamicStateCreateInfo dynamicState {};
    dynamicState.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-   dynamicState.dynamicStateCount = 2;
+   dynamicState.dynamicStateCount = std::size(dynamicStates);
    dynamicState.pDynamicStates = dynamicStates;
 
    VkPipelineDepthStencilStateCreateInfo depthStencil {};
@@ -222,6 +225,9 @@ VulkanPipeline::VulkanPipeline(VulkanRenderer const* producer, Neat const& descr
    depthStencil.depthCompareOp = VK_COMPARE_OP_LESS;
    depthStencil.minDepthBounds = 0.0f;
    depthStencil.maxDepthBounds = 1.0f;
+   depthStencil.stencilTestEnable = VK_TRUE;
+   depthStencil.front.compareOp = VK_COMPARE_OP_EQUAL;
+   depthStencil.back = depthStencil.front;
 
    // By default empty input and assembly states are used               
    mInput = {};
@@ -273,7 +279,7 @@ VulkanPipeline::VulkanPipeline(VulkanRenderer const* producer, Neat const& descr
 /// Pipeline destruction                                                      
 VulkanPipeline::~VulkanPipeline() {
    // Destroy the uniform buffer objects                                
-   mRelevantDynamicDescriptors.Clear();
+   mRelevantDynamicDescriptors.clear();
 
    for (auto& ubo : mStaticUBO)
       ubo.Destroy();
@@ -786,7 +792,7 @@ void VulkanPipeline::CreateUniformBuffers() {
          binding.stageFlags = ubo.mStages ? ubo.mStages
             : (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
          bindings << binding;
-         mRelevantDynamicDescriptors << &ubo;
+         mRelevantDynamicDescriptors.push_back(&ubo);
       }
 
       CreateDescriptorLayoutAndSet(bindings, &mDynamicUBOLayout.Get(), &mDynamicUBOSet.Get());
@@ -878,20 +884,9 @@ void VulkanPipeline::UpdateUniformBuffers() const {
 /// Draw all subscribers of a given level (used in batched rendering)         
 ///   @param offset the subscriber to start from                              
 ///   @return the number of rendered subscribers                              
-Count VulkanPipeline::RenderLevel(Offset offset) const {
+Count VulkanPipeline::RenderLevel(Offset offset, VkRect2D area) const {
    // Bind the pipeline                                                 
-   vkCmdBindPipeline(
-      Mut(mProducer)->GetRenderCB(), 
-      VK_PIPELINE_BIND_POINT_GRAPHICS,
-      mPipeline
-   );
-
-   // Bind static uniform buffer (set 0)                                
-   vkCmdBindDescriptorSets(
-      Mut(mProducer)->GetRenderCB(),
-      VK_PIPELINE_BIND_POINT_GRAPHICS,
-      mPipeLayout, 0, 1, &mStaticUBOSet.Get(), 0, nullptr
-   );
+   Bind();
 
    // Get the initial state to check for interrupts                     
    auto const& initial = mSubscribers[offset];
@@ -912,44 +907,8 @@ Count VulkanPipeline::RenderLevel(Offset offset) const {
             return i;
       }
 
-      // Bind dynamic uniform buffers (set 1)                           
-      vkCmdBindDescriptorSets(
-         Mut(mProducer)->GetRenderCB(),
-         VK_PIPELINE_BIND_POINT_GRAPHICS,
-         mPipeLayout, 1, 1, &mDynamicUBOSet.Get(),
-         static_cast<uint32_t>(mRelevantDynamicDescriptors.GetCount()),
-         sub.offsets
-      );
-
-      // Bind the sampler states (set 2)                                
-      //TODO optimize this via push constants, instead of using a       
-      // dedicated sampler set for each draw call :(                    
-      // read more about the forementioned implementation:              
-      // http://kylehalladay.com/blog/tutorial/vulkan/2018/01/28/Textue-Arrays-Vulkan.html
-      if (mSamplersUBOLayout) {
-         vkCmdBindDescriptorSets(
-            Mut(mProducer)->GetRenderCB(),
-            VK_PIPELINE_BIND_POINT_GRAPHICS,
-            mPipeLayout, 2, 1, 
-            &mSamplerUBO[sub.samplerSet].mSamplersUBOSet.Get(),
-            0, nullptr
-         );
-      }
-
-      BindBuiltinSamplerSet();
-      if (mGeometries[sub.geometrySet]) {
-         // Vertex/index buffers available, draw them                   
-         //TODO bind any geometry-dependent uniforms here               
-         mGeometries[sub.geometrySet]->Bind();
-         mGeometries[sub.geometrySet]->Render();
-      }
-      else {
-         // No geometry available, so simulate a triangle draw          
-         // Pipelines usually have a streamless vertex shader bound in  
-         // such cases, that draws a zoomed in fullscreen triangle      
-         auto cmdbuffer = Mut(mProducer)->GetRenderCB();
-         vkCmdDraw(cmdbuffer, 3, 1, 0, 0);
-      }
+      ApplyClip(sub, area);
+      Draw(sub);
    }
 
    return i;
@@ -958,7 +917,34 @@ Count VulkanPipeline::RenderLevel(Offset offset) const {
 /// Draw a single subscriber (used in hierarchical drawing)                   
 ///   @param sub the subscriber to render                                     
 ///   @attention sub should contain byte offsets for this pipeline's UBOs     
-void VulkanPipeline::RenderSubscriber(PipeSubscriber const& sub) const {
+void VulkanPipeline::SetModelAndClips(LOD const& lod, Things::Thing const* owner, Mat4 const& vp) {
+   SetUniform<Rate::Instance, Tags::Transform>(mBuiltin2D ? lod.mViewInverted * lod.mModel : lod.mModel);
+   auto stack = owner ? CollectClips(*owner, vp, lod.mLevel) : ClipStack {};
+   auto& index = mSubscribers[Index::Last].clipStack;
+   index = 0;
+   if (!stack.empty()) {
+      mClipStacks.push_back(std::move(stack));
+      index = mClipStacks.size();
+   }
+}
+
+void VulkanPipeline::ApplyClip(PipeSubscriber const& sub, VkRect2D area) const {
+   auto renderer = Mut(mProducer);
+   if (sub.clipStack) {
+      renderer->mClipMask.Record(renderer->mDevice, renderer->mPass, renderer->GetRenderCB(), area,
+                                mClipStacks[sub.clipStack - 1]);
+      Bind();
+   }
+   vkCmdSetStencilCompareMask(renderer->GetRenderCB(), VK_STENCIL_FACE_FRONT_AND_BACK, sub.clipStack ? 1 : 0);
+}
+
+void VulkanPipeline::RenderSubscriber(PipeSubscriber const& sub, VkRect2D area) const {
+   Bind();
+   ApplyClip(sub, area);
+   Draw(sub);
+}
+
+void VulkanPipeline::Bind() const {
    // Bind the pipeline                                                 
    vkCmdBindPipeline(
       Mut(mProducer)->GetRenderCB(), 
@@ -973,12 +959,15 @@ void VulkanPipeline::RenderSubscriber(PipeSubscriber const& sub) const {
       mPipeLayout, 0, 1, &mStaticUBOSet.Get(), 0, nullptr
    );
 
-   // Bind dynamic uniform buffers (set 1)                              
+}
+
+void VulkanPipeline::Draw(PipeSubscriber const& sub) const {
+   // Bind dynamic uniform buffers (set 1)
    vkCmdBindDescriptorSets(
       Mut(mProducer)->GetRenderCB(),
       VK_PIPELINE_BIND_POINT_GRAPHICS,
       mPipeLayout, 1, 1, &mDynamicUBOSet.Get(),
-      static_cast<uint32_t>(mRelevantDynamicDescriptors.GetCount()),
+      static_cast<uint32_t>(mRelevantDynamicDescriptors.size()),
       sub.offsets
    );
 
@@ -998,6 +987,11 @@ void VulkanPipeline::RenderSubscriber(PipeSubscriber const& sub) const {
    }
 
    BindBuiltinSamplerSet();
+#if LANGULUS(TESTING)
+   auto renderer = Mut(mProducer);
+   if (renderer->mMeasureNextDraw)
+      vkCmdBeginQuery(renderer->GetRenderCB(), renderer->mCoverageQuery, 0, 0);
+#endif
    if (mGeometries[sub.geometrySet]) {
       // Vertex/index buffers available, draw them                      
       //TODO bind any geometry-dependent uniforms here                  
@@ -1011,10 +1005,18 @@ void VulkanPipeline::RenderSubscriber(PipeSubscriber const& sub) const {
       auto cmdbuffer = Mut(mProducer)->GetRenderCB();
       vkCmdDraw(cmdbuffer, 3, 1, 0, 0);
    }
+#if LANGULUS(TESTING)
+   if (renderer->mMeasureNextDraw) {
+      vkCmdEndQuery(renderer->GetRenderCB(), renderer->mCoverageQuery, 0);
+      renderer->mMeasureNextDraw = false;
+      renderer->mMeasured = true;
+   }
+#endif
 }
 
 /// Reset the used dynamic uniform buffers and the subscribers                
 void VulkanPipeline::ResetUniforms() {
+   mClipStacks.clear();
    if (mSamplerUBO) {
       // Always keep one sampler set in use, free the rest back to pool 
       mSamplerUBO.Clear();

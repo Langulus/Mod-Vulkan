@@ -35,6 +35,10 @@ private:
 public:
    VulkanGeometry(VulkanRenderer const*, Neat const&);
    ~VulkanGeometry();
+   void Teardown() override {
+      ProducedFrom<VulkanRenderer>::Teardown();
+      Things::Graphics::Teardown();
+   }
 
    void Bind() const;
    void Render() const;

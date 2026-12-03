@@ -182,11 +182,21 @@ VulkanRenderer::VulkanRenderer(Vulkan const* producer, Neat const& descriptor)
 
    // Define depth attachment for the back buffer                       
    VkAttachmentDescription depthAttachment {};
-   depthAttachment.format = VK_FORMAT_D32_SFLOAT;
+   for (auto candidate : {VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT}) {
+      if (mVRAM.CheckFormatSupport(candidate, VK_IMAGE_TILING_OPTIMAL, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
+         mDepthStencilFormat = candidate;
+         break;
+      }
+   }
+   if (!mDepthStencilFormat) {
+      Detach();
+      LglsError("No supported depth-stencil attachment format");
+   }
+   depthAttachment.format = mDepthStencilFormat;
    depthAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
    depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
    depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-   depthAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+   depthAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
    depthAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
    depthAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
    depthAttachment.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -211,10 +221,12 @@ VulkanRenderer::VulkanRenderer(Vulkan const* producer, Neat const& descriptor)
    VkSubpassDependency dependency {};
    dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
    dependency.dstSubpass = 0;
-   dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-   dependency.srcAccessMask = 0;
-   dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-   dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+   dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+      | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+   dependency.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+   dependency.dstStageMask = dependency.srcStageMask;
+   dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+      | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 
    VkRenderPassCreateInfo renderPassInfo {};
    renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
@@ -249,11 +261,24 @@ VulkanRenderer::VulkanRenderer(Vulkan const* producer, Neat const& descriptor)
 
 /// Destroy anything created                                                  
 void VulkanRenderer::Detach() {
+   if (mDevice) vkDeviceWaitIdle(mDevice);
+   // Pipeline descriptors reference their layer, and renderables reference
+   // pipelines. Break that cycle while both the layer and device are alive.
+   for (auto& layer : mLayers)
+      layer.Detach();
    mLayers.Reset();
+   mPipelines.Reset();
+   mTextures.Reset();
+   mGeometries.Reset();
+   mShaders.Reset();
    mWindow.Reset();
 
    if (mDevice) {
-      vkDeviceWaitIdle(mDevice);
+      mClipMask.Destroy(mDevice);
+#if LANGULUS(TESTING)
+      vkDestroyQueryPool(mDevice, mCoverageQuery, nullptr);
+      mCoverageQuery = VK_NULL_HANDLE;
+#endif
       mSwapchain.Destroy();
       if (mPass)
          vkDestroyRenderPass(mDevice, mPass, nullptr);
@@ -355,6 +380,10 @@ void VulkanRenderer::Draw() {
    if (not mSwapchain.StartRendering())
       return;
 
+#if LANGULUS(TESTING)
+   if (mMeasureNextDraw)
+      vkCmdResetQueryPool(GetRenderCB(), mCoverageQuery, 0, 1);
+#endif
    RenderConfig config {
       GetRenderCB(), mPass, mSwapchain.GetFramebuffer()
    };
@@ -397,6 +426,28 @@ void VulkanRenderer::Draw() {
    // Swap buffers and conclude this frame                              
    mSwapchain.EndRendering();
 }
+
+#if LANGULUS(TESTING)
+void VulkanRenderer::MeasureNextDraw() {
+   if (!mCoverageQuery) {
+      VkQueryPoolCreateInfo info {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+      info.queryType = VK_QUERY_TYPE_OCCLUSION;
+      info.queryCount = 1;
+      LglsAssert(vkCreateQueryPool(mDevice, &info, nullptr, &mCoverageQuery) == VK_SUCCESS,
+                 "Cannot create visibility query");
+   }
+   mMeasured = false;
+   mMeasureNextDraw = true;
+}
+
+bool VulkanRenderer::HadVisibleSamples() const {
+   LglsAssert(mMeasured, "No content draw was recorded");
+   uint64_t samples;
+   LglsAssert(vkGetQueryPoolResults(mDevice, mCoverageQuery, 0, 1, sizeof(samples), &samples,
+      sizeof(samples), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS, "Visibility query failed");
+   return samples != 0;
+}
+#endif
 
 /// Get the vulkan library instance                                           
 ///   @return the instance handle                                             

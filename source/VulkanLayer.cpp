@@ -58,9 +58,12 @@ void VulkanLayer::Detach() {
    mRelevantLevels.Reset();
    mRelevantPipelines.Reset();
 
+   for (auto& renderable : mRenderables)
+      renderable.Detach();
    mCameras.Reset();
    mRenderables.Reset();
    mLights.Reset();
+   mClips.Reset();
 
    ProducedFrom<VulkanRenderer>::Teardown();
 }
@@ -71,6 +74,7 @@ void VulkanLayer::Create(Verb& verb) {
    mCameras.Create(this, verb);
    mRenderables.Create(this, verb);
    mLights.Create(this, verb);
+   mClips.Create(this, verb);
 }
 
 /// Generate the draw list for the layer                                      
@@ -101,7 +105,7 @@ void VulkanLayer::CompileCameras() {
 ///   @return the pipeline if instance is relevant                            
 VulkanPipeline* VulkanLayer::CompileInstance(
    VulkanRenderable const* renderable,
-   Things::Instance const* instance, LOD& lod
+   Things::Instance const* instance, LOD& lod, Things::Thing const* owner, Mat4 const& viewProjection
 ) {
    if (not instance) {
       // No instances, so culling based only on default level           
@@ -136,8 +140,7 @@ VulkanPipeline* VulkanLayer::CompileInstance(
    }
 
    // Push uniforms                                                     
-   pipeline->template
-      SetUniform<Rate::Instance, Tags::Transform>(lod.mModel);
+   pipeline->SetModelAndClips(lod, owner, viewProjection);
 
    // LOCAL (not upstream): the built-in 2D shaders draw with the       
    // instance color (normalized), white if there's no instance         
@@ -154,13 +157,28 @@ VulkanPipeline* VulkanLayer::CompileInstance(
    return pipeline;
 }
 
+// A shared renderable can have different instances and clip ancestors on
+// each owner. Keep the owner with the draw even when batching by pipeline.
+static void ForInstances(Things::Thing const* owner, auto&& submit) {
+   bool found = false;
+   if (owner) {
+      for (auto part : owner->GetParts()) {
+         if (auto instance = dynamic_cast<const Things::Instance*>(part)) {
+            submit(instance);
+            found = true;
+         }
+      }
+   }
+   if (!found) submit(nullptr);
+}
+
 /// Compile an entity and all of its children entities                        
 /// Used only for hierarchical styled layers                                  
 ///   @param thing entity to compile                                          
 ///   @param lod the lod state to use                                         
 ///   @param pipesPerCamera [out] pipelines used by the hierarchy             
 ///   @return 1 if something from the hierarchy was rendered                  
-Count VulkanLayer::CompileThing(Things::Thing const* thing, LOD& lod, PipelineSet& pipesPerCamera) {
+Count VulkanLayer::CompileThing(Things::Thing const* thing, LOD& lod, Mat4 const& vp, PipelineSet& pipesPerCamera) {
    // Iterate all renderables of the entity, which are part of this     
    // layer - disregard all others                                      
    // LOCAL (not upstream): GatherParts<T>() converts Part* to T* through a
@@ -168,16 +186,15 @@ Count VulkanLayer::CompileThing(Things::Thing const* thing, LOD& lod, PipelineSe
    // cast each part.
    TMany<const VulkanRenderable*> relevantRenderables;
    for (auto part : thing->GatherParts<Seek::Here>(MetaDataOf<VulkanRenderable>())) {
-      if (auto renderable = dynamic_cast<const VulkanRenderable*>(*part))
+      if (auto renderable = dynamic_cast<const VulkanRenderable*>(*part); renderable and renderable->GetProducer() == this)
          relevantRenderables << renderable;
    }
 
    // Compile the instances associated with these renderables           
    Count renderedInstances = 0;
    for (auto renderable : relevantRenderables) {
-      if (not renderable->mInstances) {
-         // Imagine a default instance                                  
-         auto pipeline = CompileInstance(*renderable, nullptr, lod);
+      ForInstances(thing, [&](Things::Instance const* instance) {
+         auto pipeline = CompileInstance(*renderable, instance, lod, thing, vp);
          if (pipeline) {
             const auto sub = pipeline->PushUniforms<Rate::Instance, false>();
             pipeline->PushUniforms<Rate::Renderable, false>();
@@ -193,31 +210,12 @@ Count VulkanLayer::CompileThing(Things::Thing const* thing, LOD& lod, PipelineSe
             ++mSubscriberCountPerCamera[Index::Last];
             ++renderedInstances;
          }
-      }
-      else for (auto instance : renderable->mInstances) {
-         // Compile each available instance                             
-         auto pipeline = CompileInstance(*renderable, instance, lod);
-         if (pipeline) {
-            const auto sub = pipeline->PushUniforms<Rate::Instance, false>();
-            pipeline->PushUniforms<Rate::Renderable, false>();
-            pipesPerCamera <<= pipeline;
-            mRelevantPipelines <<= pipeline;
-
-            auto& s = mSubscribers[Index::Last];
-            s.pipeline = pipeline;
-            s.sub = sub;
-            mSubscribers.InsertDefault();
-
-            ++mSubscriberCountPerLevel[Index::Last];
-            ++mSubscriberCountPerCamera[Index::Last];
-            ++renderedInstances;
-         }
-      }
+      });
    }
 
    // Nest to children                                                  
    for (auto child : thing->GetChildren())
-      renderedInstances += CompileThing(child, lod, pipesPerCamera);
+      renderedInstances += CompileThing(child, lod, vp, pipesPerCamera);
 
    return renderedInstances > 0;
 }
@@ -238,7 +236,7 @@ Count VulkanLayer::CompileLevelHierarchical(
    // Nest-iterate all children of the layer owner                      
    Count renderedEntities {};
    for (auto const& owner : GetOwners())
-      renderedEntities += CompileThing(owner, lod, pipesPerCamera);
+      renderedEntities += CompileThing(owner, lod, projection * lod.mViewInverted, pipesPerCamera);
    
    if (renderedEntities) {
       for (auto pipeline : pipesPerCamera) {
@@ -275,28 +273,22 @@ Count VulkanLayer::CompileLevelBatched(
    // Iterate all renderables                                           
    Count renderedInstances = 0;
    // LOCAL (not upstream): not the THive itself, see mAllRenderables
+   const auto vp = projection * lod.mViewInverted;
    for (auto renderablePtr : mAllRenderables) {
       auto const& renderable = *renderablePtr;
-      if (not renderable.mInstances) {
-         auto pipeline = CompileInstance(&renderable, nullptr, lod);
-         if (pipeline) {
-            pipeline->PushUniforms<Rate::Instance>();
-            pipeline->PushUniforms<Rate::Renderable>();
-            pipesPerCamera <<= pipeline;
-            mRelevantPipelines <<= pipeline;
-            ++renderedInstances;
-         }
-      }
-      else for (auto instance : renderable.mInstances) {
-         auto pipeline = CompileInstance(&renderable, instance, lod);
-         if (pipeline) {
-            pipeline->PushUniforms<Rate::Instance>();
-            pipeline->PushUniforms<Rate::Renderable>();
-            pipesPerCamera <<= pipeline;
-            mRelevantPipelines <<= pipeline;
-            ++renderedInstances;
-         }
-      }
+      const auto compileOwner = [&](Things::Thing const* owner) {
+         ForInstances(owner, [&](Things::Instance const* instance) {
+            if (auto pipeline = CompileInstance(&renderable, instance, lod, owner, vp)) {
+               pipeline->PushUniforms<Rate::Instance>();
+               pipeline->PushUniforms<Rate::Renderable>();
+               pipesPerCamera <<= pipeline;
+               mRelevantPipelines <<= pipeline;
+               ++renderedInstances;
+            }
+         });
+      };
+      if (!renderable.GetOwners()) compileOwner(nullptr);
+      else for (auto owner : renderable.GetOwners()) compileOwner(owner);
    }
 
    if (renderedInstances) {
@@ -444,7 +436,7 @@ void VulkanLayer::RenderBatched(RenderConfig const& config) const {
       for (auto const& level : mRelevantLevels) {
          // Draw all subscribers to the pipeline for the current level  
          for (auto pipeline : mRelevantPipelines)
-            done[pipeline] = pipeline->RenderLevel(done[pipeline]);
+            done[pipeline] = pipeline->RenderLevel(done[pipeline], scissor);
 
          if (level != LastLevel(mRelevantLevels)) {
             // Clear depth after rendering this level (if not last)     
@@ -470,7 +462,7 @@ void VulkanLayer::RenderBatched(RenderConfig const& config) const {
       for (auto const& level : mRelevantLevels) {
          // Draw all subscribers to the pipeline for the current level  
          for (auto pipeline : mRelevantPipelines)
-            done[pipeline] = pipeline->RenderLevel(done[pipeline]);
+            done[pipeline] = pipeline->RenderLevel(done[pipeline], camera->mVulkanScissor);
 
          if (level != LastLevel(mRelevantLevels)) {
             // Clear depth after rendering this level (if not last)     
@@ -515,7 +507,7 @@ void VulkanLayer::RenderHierarchical(RenderConfig const& config) const {
          // Draw all subscribers to the pipeline for the current level  
          for (Count s = 0; s < *subscriberCountPerLevel; ++s) {
             auto& subscriber = mSubscribers[subscribersDone + s];
-            subscriber.pipeline->RenderSubscriber(subscriber.sub);
+            subscriber.pipeline->RenderSubscriber(subscriber.sub, scissor);
          }
 
          if (level != LastLevel(mRelevantLevels)) {
@@ -546,7 +538,7 @@ void VulkanLayer::RenderHierarchical(RenderConfig const& config) const {
          // and camera                                                  
          for (Count s = 0; s < *subscriberCountPerLevel; ++s) {
             auto& subscriber = mSubscribers[subscribersDone + s];
-            subscriber.pipeline->RenderSubscriber(subscriber.sub);
+            subscriber.pipeline->RenderSubscriber(subscriber.sub, camera->mVulkanScissor);
          }
 
          if (level != LastLevel(mRelevantLevels)) {

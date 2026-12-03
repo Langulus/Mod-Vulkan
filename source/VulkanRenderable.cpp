@@ -160,31 +160,31 @@ VulkanPipeline* VulkanRenderable::GetOrCreatePipeline(
       return found->second;
    }
 
-   bool usingGlobalPipeline = false;
-   auto recipe = Recipe::For<VulkanPipeline>();
+   Neat descriptor;
    if (mMaterialContent) {
-      recipe << *mMaterialContent;
-      usingGlobalPipeline = true;
+      descriptor.Insert(*mMaterialContent);
    }
    else {
-      if (mGeometryContent)
-         recipe << *mGeometryContent->GetLOD(lod);
+      if (mGeometryContent) {
+         const auto mesh = mGeometryContent->GetLOD(lod);
+         descriptor.Insert(static_cast<const Things::Mesh*>(*mesh));
+      }
       if (mTextureContent)
-         recipe << *mTextureContent;
+         descriptor.Insert(static_cast<const Things::Image*>(*mTextureContent));
    }
 
    // Add shaders if any such tag exists in unit environment          
    auto shader = SeekTag<Tags::Shader>();
    if (shader)
-      recipe << shader;
+      descriptor.Insert(shader);
 
    // Add colorization if available                                     
    auto color = SeekTag<Tags::Color>();
    if (color)
-      recipe << color;
+      descriptor.Insert(color);
 
    // If at this point the recipe is empty, then nothing to draw     
-   if (not recipe.GetDescriptor()) {
+   if (!descriptor) {
       Logger::Warning(this, ": No contents available for generating pipeline");
       return nullptr;
    }
@@ -192,21 +192,13 @@ VulkanPipeline* VulkanRenderable::GetOrCreatePipeline(
    // Add the layer, too, if available                                  
    // This is intentionally added after the above check                 
    if (layer)
-      recipe << layer;
+      descriptor.Insert(layer);
 
    // Get, or create the pipeline                                       
-   Verbs::Create creator {&recipe};
-   GetRenderer()->Create(creator);
-   creator->ForEachDeep([&](VulkanPipeline& p) {
-      if (usingGlobalPipeline)
-         mPredefinedPipeline = &p;
-      else
-         mLOD[i].mPipeline = &p;
-   });
-
-   auto result = mPredefinedPipeline
-      ? const_cast<VulkanPipeline*>(*mPredefinedPipeline)
-      : const_cast<VulkanPipeline*>(*mLOD[i].mPipeline);
+   auto renderer = GetRenderer();
+   auto result = renderer->mPipelines.Produce(renderer, descriptor);
+   if (mMaterialContent) mPredefinedPipeline = result;
+   else mLOD[i].mPipeline = result;
    if (result)
       LocalCache::Pipeline[cacheKey] = result;
    return result;

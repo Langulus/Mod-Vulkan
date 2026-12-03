@@ -152,13 +152,10 @@ void VulkanSwapchain::Create(const VkSurfaceFormatKHR& format, const QueueFamili
       extent.width, extent.height, 1, 1, MetaOf<Depth32>()
    };
    mDepthImage = mRenderer.mVRAM.CreateImage(
-      depthview, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+      depthview, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, mRenderer.mDepthStencilFormat
    );
-   mDepthImageView = mRenderer.mVRAM.CreateImageView(mDepthImage);
-   mRenderer.mVRAM.ImageTransfer(mDepthImage,
-      VK_IMAGE_LAYOUT_UNDEFINED, 
-      VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-   );
+   mDepthImageView = mRenderer.mVRAM.CreateImageView(mDepthImage.GetImage(), depthview,
+      VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, mRenderer.mDepthStencilFormat);
       
    // Create framebuffers                                               
    mFrameBuffers.resize(count);
@@ -536,7 +533,7 @@ Ref<Things::Image> VulkanSwapchain::TakeScreenshot() {
       // will otherwise be added implicitly, by producing the image in  
       // the context of Thing that owns this renderer.                  
       Verbs::Create creator {Recipe::Of(MetaDataOf<Things::Image>(), 
-         Tags::Parent {Ref {&mRenderer}},
+         Tags::Parent {&mRenderer},
          source.GetView(),
          SteadyClock::Now()
       )};

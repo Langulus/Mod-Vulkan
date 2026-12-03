@@ -8,6 +8,7 @@
 #pragma once
 #include "inner/UBO.hpp"
 #include "inner/VulkanTexture.hpp"
+#include "VulkanClip.hpp"
 #include <Langulus/CppAPI/Mesh.hpp>
 #include <Langulus/CppAPI/IO.hpp>
 
@@ -18,6 +19,7 @@ struct PipeSubscriber {
    uint32_t offsets[RRate::DynamicUniformCount] {};
    uint32_t samplerSet  = 0;
    uint32_t geometrySet = 0;
+   size_t clipStack = 0;
 };
 
 
@@ -59,7 +61,8 @@ private:
    // Uniform buffer objects for each RefreshRate                       
    DataUBO<false> mStaticUBO[RRate::StaticUniformCount ];
    DataUBO<true> mDynamicUBO[RRate::DynamicUniformCount];
-   TMany<DataUBO<true>*> mRelevantDynamicDescriptors;
+   // Views into mDynamicUBO must not retain this pipeline's own allocation.
+   std::vector<DataUBO<true>*> mRelevantDynamicDescriptors;
 
    // Sets and samplers for textures                                    
    TMany<SamplerUBO> mSamplerUBO;
@@ -91,6 +94,10 @@ private:
 
    // Subscribers                                                       
    TMany<PipeSubscriber> mSubscribers;
+   std::vector<ClipStack> mClipStacks;
+   void Bind() const;
+   void Draw(PipeSubscriber const&) const;
+   void ApplyClip(PipeSubscriber const&, VkRect2D) const;
    // LOCAL (not upstream): a per-frame cache of non-owning pointers. As a
    // TMany it reference-counted them, but SetUniform assigns through    
    // operator[] (no reference added) and Clear() released one anyway -> 
@@ -107,8 +114,9 @@ public:
    VulkanPipeline(VulkanRenderer const*, Neat const&);
    ~VulkanPipeline();
 
-   size_t RenderLevel(size_t) const;
-   void RenderSubscriber(PipeSubscriber const&) const;
+   void SetModelAndClips(LOD const&, Things::Thing const*, Mat4 const&);
+   size_t RenderLevel(size_t, VkRect2D) const;
+   void RenderSubscriber(PipeSubscriber const&, VkRect2D) const;
    void ResetUniforms();
 
    /// Set any kind of uniform                                                

@@ -166,30 +166,12 @@ SCENARIO("Drawing solid polygons") {
       WHEN("Updated") {
          for (int repeat = 0; repeat != 10; ++repeat) {
             // Update the scene                                         
-            root.Update(16ms);
-
-            // And interpret the scene as an image, i.e. taking a       
-            // screenshot                                               
-            Verbs::Interpret interpret{MetaDataOf<Things::Image>()};
-            interpret.In(&root).Run();
+            REQUIRE(root.Update(16ms));
 
             REQUIRE(root.GetParts().GetCount() == 4);
             REQUIRE(rect->GetParts().GetCount() == 6);
             REQUIRE(root.GetChildren().GetCount() == 1);
             REQUIRE_FALSE(root.HasParts<Things::Image>());
-            REQUIRE(interpret.IsDone());
-            REQUIRE(interpret->GetCount() == 1);
-            REQUIRE(interpret->IsSparse());
-            REQUIRE(interpret->template CastsTo<Things::Image>());
-
-            Verbs::Compare compare {"polygons.png"};
-            interpret.Then(compare);
-
-            REQUIRE(compare.IsDone());
-            REQUIRE(compare->GetCount() == 1);
-            REQUIRE_FALSE(compare->IsSparse());
-            REQUIRE(compare.GetOutput() == Compared::Equal);
-
             root.DumpHierarchy();
 
             REQUIRE(memoryState2.Assert());

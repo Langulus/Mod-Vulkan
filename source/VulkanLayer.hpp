@@ -9,6 +9,7 @@
 #include "VulkanCamera.hpp"
 #include "VulkanRenderable.hpp"
 #include "VulkanLight.hpp"
+#include "VulkanClip.hpp"
 #include "inner/VulkanMemory.hpp"
 #include <Langulus/TSet.hpp>
 
@@ -66,6 +67,7 @@ protected:
    std::vector<VulkanRenderable const*> mAllRenderables;
    // List of lights                                                    
    TFactory<VulkanLight> mLights;
+   TFactory<VulkanClip> mClips;
    // A cache of relevant pipelines                                     
    PipelineSet mRelevantPipelines;
    // A cache of relevant levels                                        
@@ -137,8 +139,9 @@ private:
 
    size_t CompileLevelBatched(Mat4 const&, Mat4 const&, Level, PipelineSet&);
    size_t CompileLevelHierarchical(Mat4 const&, Mat4 const&, Level, PipelineSet&);
-   size_t CompileThing(Things::Thing const*, LOD&, PipelineSet&);
-   auto   CompileInstance(VulkanRenderable const*, Things::Instance const*, LOD&) -> VulkanPipeline*;
+   size_t CompileThing(Things::Thing const*, LOD&, Mat4 const&, PipelineSet&);
+   auto   CompileInstance(VulkanRenderable const*, Things::Instance const*, LOD&,
+                          Things::Thing const*, Mat4 const&) -> VulkanPipeline*;
    size_t CompileLevels();
 
    void RenderBatched(RenderConfig const&) const;

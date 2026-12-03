@@ -85,7 +85,7 @@ bool VulkanMemory::CheckFormatSupport(VkFormat f, VkImageTiling t, VkFormatFeatu
 ///   @param view - image view                                                
 ///   @param flags - image usage flags                                        
 ///   @return an image buffer instance                                        
-VulkanImage VulkanMemory::CreateImage(ImageView const& view, VkImageUsageFlags flags) const {
+VulkanImage VulkanMemory::CreateImage(ImageView const& view, VkImageUsageFlags flags, VkFormat format) const {
    // Precheck some simple constraints                                  
    if (!view.mFormat || (view.mWidth * view.mHeight * view.mDepth * view.mFrames == 0))
       throw Exception("Wrong texture descriptor");
@@ -93,9 +93,9 @@ VulkanImage VulkanMemory::CreateImage(ImageView const& view, VkImageUsageFlags f
    // Check if image format is supported, perform conversion if possible
    constexpr auto features = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
    auto meta = view.mFormat;
-   auto imageFormat = AsVkFormat(view.mFormat);
+   auto imageFormat = format != VK_FORMAT_UNDEFINED ? format : AsVkFormat(view.mFormat);
    bool usingOptimalTiling = true;
-   if (!CheckFormatSupport(imageFormat, VK_IMAGE_TILING_OPTIMAL, features)) {
+   if (format == VK_FORMAT_UNDEFINED and !CheckFormatSupport(imageFormat, VK_IMAGE_TILING_OPTIMAL, features)) {
       if (!CheckFormatSupport(imageFormat, VK_IMAGE_TILING_LINEAR, features)) {
          // Attempt to remedy the situation by converting 24bit         
          // textures to 32bit ones. Even GTX 980 Ti doesn't support     
@@ -176,7 +176,7 @@ VulkanImage VulkanMemory::CreateImage(ImageView const& view, VkImageUsageFlags f
    image.mInfo.tiling = usingOptimalTiling
       ? VK_IMAGE_TILING_OPTIMAL
       : VK_IMAGE_TILING_LINEAR;
-   image.mInfo.initialLayout = VK_IMAGE_LAYOUT_PREINITIALIZED;
+   image.mInfo.initialLayout = format != VK_FORMAT_UNDEFINED ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_PREINITIALIZED;
    image.mInfo.usage = flags;
    image.mInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
    image.mInfo.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -223,7 +223,7 @@ void VulkanMemory::DestroyImage(VulkanImage& buffer) const {
 ///   @param view - pc image view                                             
 ///   @param aspectFlags - image aspect                                       
 ///   @return the image view                                                  
-VkImageView VulkanMemory::CreateImageView(const VkImage& image, ImageView const& view, VkImageAspectFlags flags) {
+VkImageView VulkanMemory::CreateImageView(const VkImage& image, ImageView const& view, VkImageAspectFlags flags, VkFormat format) {
    VkImageViewCreateInfo viewInfo {};
    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
    viewInfo.image = image;
@@ -244,7 +244,7 @@ VkImageView VulkanMemory::CreateImageView(const VkImage& image, ImageView const&
    default:
       throw Exception("Wrong number of dimensions");
    }
-   viewInfo.format = AsVkFormat(view.mFormat, view.mReverseFormat);
+   viewInfo.format = format != VK_FORMAT_UNDEFINED ? format : AsVkFormat(view.mFormat, view.mReverseFormat);
    viewInfo.subresourceRange.aspectMask = flags;
    viewInfo.subresourceRange.levelCount = 1;
    viewInfo.subresourceRange.layerCount = uint32_t(view.mFrames);
