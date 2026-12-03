@@ -50,7 +50,7 @@ public:
    Vulkan(Runtime*, Neat const&);
    ~Vulkan();
 
-   bool Update(Time);
+   bool Update(Time) override;
    void Create(Verb&);
    void Teardown() override;
 

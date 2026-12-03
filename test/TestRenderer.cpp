@@ -5,40 +5,24 @@
 ///                                                                           
 /// SPDX-License-Identifier: GPL-3.0-or-later                                 
 ///                                                                           
-#include "Main.hpp"
-#include <Flow/Time.hpp>
-#include <Flow/Verbs/Interpret.hpp>
-#include <Flow/Verbs/Compare.hpp>
+#include <Langulus/Testing.hpp>
+#include <Langulus/Thing.hpp>
+#include <Langulus/Allocator.hpp>
+#include <Langulus/Time.hpp>
+
+#include <Langulus/Verbs/Interpret.hpp>
+#include <Langulus/Verbs/Compare.hpp>
+#include <Langulus/Primitives/TBox.hpp>
+
 #include <Langulus/CppAPI/Platform.hpp>
 #include <Langulus/CppAPI/Graphics.hpp>
 #include <Langulus/CppAPI/Physical.hpp>
 #include <Langulus/CppAPI/Mesh.hpp>
-#include <Langulus/Image.hpp>
-#include <catch2/catch.hpp>
+#include <Langulus/CppAPI/Image.hpp>
 
+using namespace Langulus;
+using Things::Thing;
 
-/// See https://github.com/catchorg/Catch2/blob/devel/docs/tostring.md        
-CATCH_TRANSLATE_EXCEPTION(::Langulus::Exception const& ex) {
-   const Text serialized {ex};
-   return ::std::string {Token {serialized}};
-}
-
-namespace Catch
-{
-   template<CT::Stringifiable T>
-   struct StringMaker<T> {
-      static std::string convert(T const& value) {
-         return ::std::string {Token {static_cast<Text>(value)}};
-      }
-   };
-
-   /// Save catch2 from doing infinite recursions with Block types            
-   template<CT::Block T>
-   struct is_range<T> {
-      static const bool value = false;
-   };
-
-}
 
 /*SCENARIO("Renderer creation inside a window", "[renderer]") {
    static Allocator::State memoryState;
@@ -148,8 +132,8 @@ SCENARIO("Drawing an empty window", "[renderer]") {
    REQUIRE(memoryState.Assert());
 }*/
 
-SCENARIO("Drawing solid polygons", "[renderer]") {
-   static Allocator::State memoryState;
+SCENARIO("Drawing solid polygons") {
+   static MemoryState memoryState;
 
    GIVEN("A window with a renderer") {
       // Create the scene                                               
@@ -168,26 +152,26 @@ SCENARIO("Drawing solid polygons", "[renderer]") {
       root.CreatePart<Things::Layer>();
       root.CreatePart<Things::World>();
 
-      auto rect = root.CreateChild(Tags::Size {100}, "Rectangles");
+      auto rect       = root.CreateChild(Tags::Size {100}, "Rectangles");
       auto renderable = rect->CreatePart<Things::Renderable>();
-      auto mesh = rect->CreatePart<Things::Mesh>(Math::Box2 {});
-      auto topLeft  = rect->CreatePart<Things::Instance>(Tags::Place(100, 100), Colors::Black);
-      auto topRight = rect->CreatePart<Things::Instance>(Tags::Place(540, 100), Colors::Green);
-      auto botLeft  = rect->CreatePart<Things::Instance>(Tags::Place(100, 380), Colors::Blue);
-      auto botRight = rect->CreatePart<Things::Instance>(Tags::Place(540, 380), Colors::White);
+      auto mesh       = rect->CreatePart<Things::Mesh>(Math::Box2 {});
+      auto topLeft    = rect->CreatePart<Things::Instance>(Tags::Place(100, 100), Colors::Black);
+      auto topRight   = rect->CreatePart<Things::Instance>(Tags::Place(540, 100), Colors::Green);
+      auto botLeft    = rect->CreatePart<Things::Instance>(Tags::Place(100, 380), Colors::Blue);
+      auto botRight   = rect->CreatePart<Things::Instance>(Tags::Place(540, 380), Colors::White);
       root.DumpHierarchy();
 
-      static Allocator::State memoryState2;
+      static MemoryState memoryState2;
 
-      for (int repeat = 0; repeat != 10; ++repeat) {
-         WHEN(std::string("Update cycle #") + std::to_string(repeat)) {
+      WHEN("Updated") {
+         for (int repeat = 0; repeat != 10; ++repeat) {
             // Update the scene                                         
             root.Update(16ms);
 
             // And interpret the scene as an image, i.e. taking a       
             // screenshot                                               
-            Verbs::InterpretAs<Things::Image*> interpret;
-            root.Run(interpret);
+            Verbs::Interpret interpret{MetaDataOf<Things::Image>()};
+            interpret.In(&root).Run();
 
             REQUIRE(root.GetParts().GetCount() == 4);
             REQUIRE(rect->GetParts().GetCount() == 6);
@@ -203,18 +187,17 @@ SCENARIO("Drawing solid polygons", "[renderer]") {
 
             REQUIRE(compare.IsDone());
             REQUIRE(compare->GetCount() == 1);
-            REQUIRE(compare->IsDense());
+            REQUIRE_FALSE(compare->IsSparse());
             REQUIRE(compare.GetOutput() == Compared::Equal);
 
             root.DumpHierarchy();
 
-            // Check for memory leaks after each update cycle           
             REQUIRE(memoryState2.Assert());
          }
       }
    }
 
-   // Check for memory leaks after each initialization cycle            
    REQUIRE(memoryState.Assert());
+   REQUIRE_FALSE(Allocator::CollectGarbage());
 }
 
