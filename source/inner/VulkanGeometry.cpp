@@ -6,6 +6,7 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later                                 
 ///                                                                           
 #include "../Vulkan.hpp"
+#include <Langulus/Math/Tags.hpp>
 #include "../LocalFindContent.hpp"
 #include <Langulus/Math/Normal.hpp>
 #include <Langulus/Math/Sampler.hpp>

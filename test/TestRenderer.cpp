@@ -7,6 +7,7 @@
 ///                                                                           
 #include <Langulus/Testing.hpp>
 #include <Langulus/Thing.hpp>
+#include <Langulus/Math/Tags.hpp>
 #include <Langulus/Allocator.hpp>
 #include <Langulus/Time.hpp>
 

@@ -1,5 +1,6 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later
 #include "Vulkan.hpp"
+#include <Langulus/Math/Tags.hpp>
 #include <Langulus/CppAPI/Physical.hpp>
 #include <cmath>
 
